@@ -1,0 +1,178 @@
+"""Interactive mode: what `ai-team` (no command) and the desktop shortcut start.
+
+A loop that shows the team's status, asks for a job, runs it with plan
+approval, opens the report and waits for the next job.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Callable
+
+from .adapters import default_adapters
+from .config import data_dir, load_config
+from .orchestrator import Orchestrator, TeamError
+from .plan import Plan
+from .router import Router
+from .store import Store
+
+HELP = """Commands:
+  /memo            list draft notes waiting for approval
+  /approve 3 4     approve notes (or: /approve all)
+  /reject 5        reject notes
+  /history         recent runs
+  /project PATH    set the project folder the agents may read (/project - to clear)
+  /help            this help
+  /quit            exit
+Anything else is a job for the team."""
+
+
+def _clean_path(text: str) -> str:
+    """Paths dragged into a terminal arrive quoted."""
+    return text.strip().strip('"').strip("'").strip()
+
+
+def _open(path: Path) -> None:
+    if hasattr(os, "startfile"):
+        os.startfile(path)  # type: ignore[attr-defined]
+
+
+class Session:
+    def __init__(self, ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
+                 open_file: Callable[[Path], None] = _open):
+        self.ask = ask
+        self.say = say
+        self.open_file = open_file
+        self.config = load_config()
+        self.adapters = default_adapters()
+        self.store = Store(data_dir())
+        self.project: str | None = None
+
+    def banner(self) -> None:
+        router = Router(self.config, self.adapters)
+        ready = [s for s in router.states.values() if s.available]
+        self.say("━" * 60)
+        self.say("  🤝 ai-team — your AI subscriptions as one team")
+        self.say("━" * 60)
+        for s in router.states.values():
+            quota = "" if s.quota_percent is None else f" · {s.quota_percent:.0f}% quota left"
+            self.say(f"  {'✅' if s.available else '❌'} {s.worker.label}{quota}"
+                     + ("" if s.available else f" — {s.reason}"))
+        if not ready:
+            self.say("\n  No worker is ready. Install and log in to a CLI (claude or agy), then run: ai-team doctor")
+        drafts = len(self.store.memos("draft"))
+        if drafts:
+            self.say(f"\n  📝 {drafts} draft note(s) waiting for approval: /memo")
+        self.say("\n  Type a job for the team, or /help. Write in any language; agents answer in it.")
+
+    def loop(self) -> None:
+        self.banner()
+        while True:
+            try:
+                where = f" [{Path(self.project).name}]" if self.project else ""
+                line = self.ask(f"\nai-team{where}> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                self.say("")
+                return
+            if not line:
+                continue
+            if line.startswith("/"):
+                if self.command(line) is False:
+                    return
+                continue
+            self.run_job(line)
+
+    def command(self, line: str) -> bool | None:
+        cmd, _, rest = line.partition(" ")
+        cmd = cmd.lower()
+        if cmd in ("/quit", "/exit", "/q"):
+            return False
+        if cmd == "/help":
+            self.say(HELP)
+        elif cmd == "/memo":
+            drafts = self.store.memos("draft")
+            if not drafts:
+                self.say("No draft notes.")
+            for m in drafts:
+                self.say(f"#{m['id']:<4} {m['content']}  ({m['source_worker'] or 'user'})")
+        elif cmd in ("/approve", "/reject"):
+            status = "approved" if cmd == "/approve" else "rejected"
+            if rest.strip().lower() == "all":
+                ids = [m["id"] for m in self.store.memos("draft")]
+            else:
+                try:
+                    ids = [int(x) for x in rest.replace(",", " ").split()]
+                except ValueError:
+                    self.say("Usage: /approve 3 4   or   /approve all")
+                    return None
+            done = sum(self.store.set_memo_status(i, status) for i in ids)
+            self.say(f"{done} note(s) {status}.")
+        elif cmd == "/history":
+            for r in self.store.list_runs(10):
+                self.say(f"{r['id']}  {r['status']:10} {r['request'][:60]}")
+        elif cmd == "/project":
+            path = _clean_path(rest)
+            if path in ("", "-"):
+                self.project = None
+                self.say("No project folder.")
+            elif Path(path).is_dir():
+                self.project = str(Path(path).resolve())
+                self.say(f"Project folder: {self.project}")
+            else:
+                self.say(f"Folder not found: {path}")
+        else:
+            self.say(f"Unknown command {cmd}. Type /help.")
+        return None
+
+    def run_job(self, request: str) -> None:
+        if self.project is None:
+            answer = _clean_path(self.ask("Project folder the agents may read (Enter = none, or drag a folder here): "))
+            if answer:
+                if not Path(answer).is_dir():
+                    self.say(f"Folder not found: {answer}")
+                    return
+                self.project = str(Path(answer).resolve())
+        orch = Orchestrator(self.config, self.adapters, self.store)
+
+        def approve(plan: Plan) -> bool:
+            from .cli import format_plan
+            self.say("\n" + format_plan(plan, orch.router) + "\n")
+            return self.ask("Start with this plan? [y/N] ").strip().lower() in ("y", "yes", "e", "evet")
+
+        try:
+            summary = orch.run(request, self.project, approve)
+        except KeyboardInterrupt:
+            self.say("\n⛔ Stopped. All agents were stopped; the run was recorded as 'cancelled'.")
+            return
+        except TeamError as e:
+            self.say(f"\n✖ {e}")
+            return
+        if summary.status == "rejected":
+            self.say("Plan rejected. Rephrase the job to get a new plan.")
+            return
+        self.say(f"\nRun {summary.run_id}: {summary.status}")
+        drafts = self.store.memos("draft", run=summary.run_id)
+        if drafts:
+            self.say(f"📝 {len(drafts)} new draft note(s): /memo, then /approve")
+        if summary.report_path:
+            self.say(f"Report: {summary.report_path}")
+            if self.ask("Open the report? [Y/n] ").strip().lower() not in ("n", "no", "h", "hayir", "hayır"):
+                self.open_file(summary.report_path)
+
+
+def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        session = Session()
+    except Exception as e:
+        print(f"ai-team could not start: {e}")
+        input("Press Enter to close.")
+        return 1
+    try:
+        session.loop()
+    finally:
+        session.store.close()
+    return 0

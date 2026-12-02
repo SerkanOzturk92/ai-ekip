@@ -49,6 +49,23 @@ Python 3.11+. No runtime dependencies.
 
 ## Usage
 
+### Interactive mode
+
+Run `ai-team` without a command. It shows which subscriptions are ready and how
+much quota is left, then asks for a job, shows the plan for your approval, runs
+it and offers to open the report. Commands inside: `/memo`, `/approve 3 4`
+(or `/approve all`), `/reject`, `/history`, `/project PATH`, `/help`, `/quit`.
+`Ctrl+C` stops all running agents and returns to the prompt.
+
+On Windows, create a desktop shortcut with the ai-team icon (it opens in
+Windows Terminal when available):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1
+```
+
+### Commands
+
 ```bash
 ai-team run "Review this project and write an improvement report" --project ./my-project
 ai-team run "..." --plan-only    # only show the plan and the model choices

@@ -7,21 +7,26 @@ kendisinde bir kez yapılır.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
+
+from .ayar import veri_klasoru
 
 # Windows komut satırı ~32k karakterle sınırlı; prompt'u argümanla alan
 # CLI'larda bunu aşan prompt dosyaya yazılıp ajandan okuması istenir.
 MAX_ARG_PROMPT = 24_000
 
 _LIMIT_IPUCLARI = re.compile(
-    r"rate.?limit|usage limit|quota|429|limit reached|resource.?exhausted|too many requests",
+    r"rate.?limit|usage limit|quota exceeded|out of quota|429|limit reached|resource.?exhausted|too many requests",
     re.IGNORECASE,
 )
 
@@ -66,17 +71,54 @@ class Adaptor(Protocol):
 Calistirici = Callable[..., subprocess.CompletedProcess]
 
 
+_SURECLER: set[subprocess.Popen] = set()
+_SUREC_KILIDI = threading.Lock()
+
+
+def _agaci_oldur(p: subprocess.Popen) -> None:
+    """Süreci ve alt süreçlerini öldürür (Windows'ta torun süreçler pipe'ı açık tutmasın)."""
+    if p.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            p.kill()
+
+
+def tum_surecleri_durdur() -> int:
+    """Acil durdurma: çalışan bütün ajan süreçlerini öldürür."""
+    with _SUREC_KILIDI:
+        surecler = list(_SURECLER)
+    for p in surecler:
+        _agaci_oldur(p)
+    return len(surecler)
+
+
 def _calistir(cmd: list[str], girdi: str | None, cwd: Path, zaman_asimi: int) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        input=girdi,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=zaman_asimi,
+    ek = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    p = subprocess.Popen(
+        cmd, cwd=str(cwd), stdin=subprocess.PIPE if girdi is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **ek,
     )
+    with _SUREC_KILIDI:
+        _SURECLER.add(p)
+    try:
+        out, err = p.communicate(girdi, timeout=zaman_asimi)
+    except subprocess.TimeoutExpired:
+        _agaci_oldur(p)
+        p.communicate()
+        raise
+    finally:
+        with _SUREC_KILIDI:
+            _SURECLER.discard(p)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _limit_mi(*metinler: str) -> bool:
+    return any(m and _LIMIT_IPUCLARI.search(m) for m in metinler)
 
 
 def _json_bul(metin: str) -> dict | None:
@@ -131,16 +173,19 @@ class ClaudeAdaptor:
             p = self._calistirici(cmd, prompt, Path(calisma_klasoru), zaman_asimi_sn)
         except subprocess.TimeoutExpired:
             return CalismaSonucu(False, hata=f"zaman aşımı ({zaman_asimi_sn} sn)", sure_sn=time.monotonic() - t0)
+        except OSError as e:
+            return CalismaSonucu(False, hata=f"claude başlatılamadı: {e}", sure_sn=time.monotonic() - t0)
         sure = time.monotonic() - t0
         try:
             d = json.loads(p.stdout)
         except json.JSONDecodeError:
             hata = (p.stderr or p.stdout or "boş çıktı").strip()
-            return CalismaSonucu(False, hata=hata[:2000], limit_doldu=bool(_LIMIT_IPUCLARI.search(hata)), sure_sn=sure)
+            return CalismaSonucu(False, hata=hata[:2000], limit_doldu=_limit_mi(p.stderr), sure_sn=sure)
         metin = str(d.get("result") or "")
         if d.get("is_error") or p.returncode != 0:
             hata = metin or str(d.get("subtype") or "bilinmeyen hata")
-            limit = d.get("api_error_status") == 429 or bool(_LIMIT_IPUCLARI.search(hata))
+            # hata durumunda 'result' modelin değil CLI'ın mesajıdır
+            limit = d.get("api_error_status") == 429 or _limit_mi(p.stderr, hata)
             return CalismaSonucu(False, metin, hata=hata[:2000], limit_doldu=limit, sure_sn=sure)
         yapisal = d.get("structured_output")
         if sema is not None and not isinstance(yapisal, dict):
@@ -188,9 +233,14 @@ class AntigravityAdaptor:
                 "başka metin ekleme:\n" + json.dumps(sema, ensure_ascii=False)
             )
         gecici = None
+        ek_klasor: list[str] = []
         if len(prompt) > MAX_ARG_PROMPT:
+            # Talimat dosyası proje klasörüne değil uygulamanın kendi klasörüne yazılır.
+            talimat_klasoru = veri_klasoru() / "talimatlar"
+            talimat_klasoru.mkdir(parents=True, exist_ok=True)
+            ek_klasor = ["--add-dir", str(talimat_klasoru)]
             gecici = tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", suffix=".md", prefix="ai-ekip-talimat-", dir=klasor, delete=False
+                "w", encoding="utf-8", suffix=".md", prefix="talimat-", dir=talimat_klasoru, delete=False
             )
             gecici.write(prompt)
             gecici.close()
@@ -199,7 +249,7 @@ class AntigravityAdaptor:
                 "Önce bu dosyayı baştan sona oku, sonra oradaki görevi eksiksiz uygula."
             )
         cmd = [self._ikili, "--output-format", "json", "--print-timeout", f"{zaman_asimi_sn}s",
-               "--mode", "plan" if salt_okunur else "accept-edits"]
+               "--mode", "plan" if salt_okunur else "accept-edits", *ek_klasor]
         if model:
             cmd += ["--model", model]
         cmd += ["-p", prompt]
@@ -208,6 +258,8 @@ class AntigravityAdaptor:
             p = self._calistirici(cmd, None, klasor, zaman_asimi_sn + 60)
         except subprocess.TimeoutExpired:
             return CalismaSonucu(False, hata=f"zaman aşımı ({zaman_asimi_sn} sn)", sure_sn=time.monotonic() - t0)
+        except OSError as e:
+            return CalismaSonucu(False, hata=f"agy başlatılamadı: {e}", sure_sn=time.monotonic() - t0)
         finally:
             if gecici is not None:
                 Path(gecici.name).unlink(missing_ok=True)
@@ -215,11 +267,11 @@ class AntigravityAdaptor:
         d = _json_bul(p.stdout or "")
         if d is None or "status" not in d:
             hata = (p.stderr or p.stdout or "boş çıktı").strip()
-            return CalismaSonucu(False, hata=hata[:2000], limit_doldu=bool(_LIMIT_IPUCLARI.search(hata)), sure_sn=sure)
+            return CalismaSonucu(False, hata=hata[:2000], limit_doldu=_limit_mi(p.stderr), sure_sn=sure)
         metin = str(d.get("response") or "")
         if d.get("status") != "SUCCESS":
-            hata = f"{d.get('status')}: {metin or d.get('error', '')}"
-            return CalismaSonucu(False, metin, hata=hata[:2000], limit_doldu=bool(_LIMIT_IPUCLARI.search(hata)), sure_sn=sure)
+            hata = f"{d.get('status')}: {d.get('error') or metin}"
+            return CalismaSonucu(False, metin, hata=hata[:2000], limit_doldu=_limit_mi(p.stderr, str(d.get("error") or "")), sure_sn=sure)
         yapisal = _json_bul(metin) if sema is not None else None
         return CalismaSonucu(True, metin, yapisal, sure_sn=sure, kullanim=dict(d.get("usage") or {}))
 

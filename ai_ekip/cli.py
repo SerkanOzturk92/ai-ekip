@@ -16,7 +16,7 @@ from .yonlendirici import Yonlendirici
 def _utf8() -> None:
     for akim in (sys.stdout, sys.stderr):
         if hasattr(akim, "reconfigure"):
-            akim.reconfigure(encoding="utf-8", errors="replace")
+            akim.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
 
 def komut_doktor(args) -> int:

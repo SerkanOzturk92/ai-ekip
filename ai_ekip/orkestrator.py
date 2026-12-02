@@ -1,14 +1,13 @@
 """Orkestratör: lider planlar, zamanlayıcı ajanları paralel/sıralı çalıştırır, lider birleştirir."""
 from __future__ import annotations
 
-import json
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from . import istemler
-from .adaptorler import Adaptor, CalismaSonucu
+from .adaptorler import Adaptor, CalismaSonucu, tum_surecleri_durdur
 from .ayar import EkipAyari, Isci
 from .gorev_grafigi import PLAN_SEMASI, Gorev, Plan, PlanHatasi, plan_coz
 from .hafiza import Hafiza, memo_ayikla, simdi
@@ -69,10 +68,7 @@ class Orkestrator:
         son_hata = ""
         for lider in liderler:
             self.bildir(f"🧭 Lider ({lider.etiket}) {asama}...")
-            s = self._adaptor(lider).calistir(
-                prompt, lider.model, self.hafiza.calisma_klasoru(cid), True, sema,
-                self.ayar.sinirlar.gorev_zaman_asimi_sn,
-            )
+            s = self._guvenli_calistir(lider, prompt, self.hafiza.calisma_klasoru(cid), sema)
             self.hafiza.olay(cid, f"lider_{asama}", isci=lider.id, ok=s.ok, hata=s.hata, sure_sn=round(s.sure_sn, 1),
                              maliyet_usd=s.maliyet_usd)
             if s.ok:
@@ -114,45 +110,64 @@ class Orkestrator:
         sonuclar: dict[str, dict] = {}
         aktif: dict[Future, str] = {}
 
-        with ThreadPoolExecutor(max_workers=self.ayar.sinirlar.max_paralel) as havuz:
-            try:
-                while True:
-                    self._atlananlari_isaretle(cid, gorevler, durum, sonuclar)
-                    hazir = [gid for gid, g in gorevler.items() if durum[gid] == "bekliyor"
-                             and all(durum[b] == "tamam" for b in g.bagimliliklar)]
-                    for gid in hazir:
-                        if len(aktif) >= self.ayar.sinirlar.max_paralel:
-                            break
-                        durum[gid] = "calisiyor"
-                        bag = {b: (sonuclar[b]["metin"], sonuclar[b]["yol"]) for b in gorevler[gid].bagimliliklar}
-                        aktif[havuz.submit(self._gorev_calistir, cid, ana_gorev, plan, gorevler[gid], bag, proje)] = gid
-                    if not aktif:
+        havuz = ThreadPoolExecutor(max_workers=self.ayar.sinirlar.max_paralel)
+        try:
+            while True:
+                self._atlananlari_isaretle(cid, gorevler, durum, sonuclar)
+                hazir = [gid for gid, g in gorevler.items() if durum[gid] == "bekliyor"
+                         and all(durum[b] == "tamam" for b in g.bagimliliklar)]
+                for gid in hazir:
+                    if len(aktif) >= self.ayar.sinirlar.max_paralel:
                         break
-                    bitti, _ = wait(list(aktif), return_when=FIRST_COMPLETED)
-                    for f in bitti:
-                        gid = aktif.pop(f)
-                        try:
-                            sonuclar[gid] = f.result()
-                        except Exception as e:  # beklenmeyen hata da görevi düşürür, sessizce yutulmaz
-                            sonuclar[gid] = {"durum": "basarisiz", "hata": f"iç hata: {e}"}
-                            self.hafiza.gorev_guncelle(cid, gid, durum="basarisiz", hata=str(e), bitis=simdi())
-                        durum[gid] = sonuclar[gid]["durum"]
-            except KeyboardInterrupt:
-                for f in aktif:
-                    f.cancel()
-                raise
+                    durum[gid] = "calisiyor"
+                    bag = {b: (sonuclar[b]["metin"], sonuclar[b]["yol"]) for b in gorevler[gid].bagimliliklar}
+                    aktif[havuz.submit(self._gorev_calistir, cid, ana_gorev, plan, gorevler[gid], bag, proje)] = gid
+                if not aktif:
+                    break
+                # kısa zaman aşımı: Windows'ta Ctrl+C'nin bekleme sırasında da yakalanabilmesi için
+                bitti, _ = wait(list(aktif), timeout=0.5, return_when=FIRST_COMPLETED)
+                for f in bitti:
+                    gid = aktif.pop(f)
+                    try:
+                        sonuclar[gid] = f.result()
+                    except Exception as e:  # beklenmeyen hata da görevi düşürür, sessizce yutulmaz
+                        sonuclar[gid] = {"durum": "basarisiz", "hata": f"iç hata: {e}"}
+                        self.hafiza.gorev_guncelle(cid, gid, durum="basarisiz", hata=str(e), bitis=simdi())
+                    durum[gid] = sonuclar[gid]["durum"]
+        except KeyboardInterrupt:
+            olen = tum_surecleri_durdur()
+            havuz.shutdown(wait=False, cancel_futures=True)
+            for gid, d in durum.items():
+                if d in ("calisiyor", "bekliyor"):
+                    self.hafiza.gorev_guncelle(cid, gid, durum="iptal", bitis=simdi())
+            self.hafiza.olay(cid, "acil_durdurma", oldurulen_surec=olen)
+            raise
+        havuz.shutdown(wait=True)
 
         tamam = [g for g, d in durum.items() if d == "tamam"]
         if not tamam:
             self.hafiza.calisma_guncelle(cid, durum="basarisiz", bitis=simdi())
             return CalismaOzeti(cid, "basarisiz", None, durum)
 
-        s, lider = self._lider_calistir(cid, istemler.birlestirme_istemi(ana_gorev, plan, sonuclar), None, "birleştiriyor")
-        rapor = self.hafiza.calisma_klasoru(cid) / "rapor.md"
-        rapor.write_text(s.metin, encoding="utf-8")
         genel = "tamamlandi" if len(tamam) == len(gorevler) else "kismen"
+        rapor = self.hafiza.calisma_klasoru(cid) / "rapor.md"
+        try:
+            s, lider = self._lider_calistir(cid, istemler.birlestirme_istemi(ana_gorev, plan, sonuclar), None,
+                                            "birleştiriyor")
+            if not s.metin.strip():
+                raise EkipHatasi("lider boş rapor döndürdü")
+            rapor.write_text(s.metin, encoding="utf-8")
+            lider_id = lider.id
+        except EkipHatasi as e:
+            # Birleştirme olmasa da tamamlanan çıktılar kaybolmaz: ham çıktılar rapora yazılır.
+            genel, lider_id = "kismen", None
+            self.bildir(f"   ⚠ Birleştirme yapılamadı ({e}); ajan çıktıları ham olarak rapora yazılıyor.")
+            parcalar = [f"# Ham ajan çıktıları\n\n> Lider birleştirmesi yapılamadı: {e}\n"]
+            for gid, sn in sonuclar.items():
+                parcalar.append(f"## {gid} ({sn.get('durum')})\n\n{sn.get('metin') or sn.get('hata', '')}")
+            rapor.write_text("\n\n".join(parcalar), encoding="utf-8")
         self.hafiza.calisma_guncelle(cid, durum=genel, rapor_yolu=str(rapor), bitis=simdi())
-        self.hafiza.olay(cid, "rapor", lider=lider.id, yol=str(rapor), durum=genel)
+        self.hafiza.olay(cid, "rapor", lider=lider_id, yol=str(rapor), durum=genel)
         return CalismaOzeti(cid, genel, rapor, durum)
 
     def _atlananlari_isaretle(self, cid, gorevler: dict[str, Gorev], durum: dict[str, str], sonuclar) -> None:
@@ -188,8 +203,7 @@ class Orkestrator:
             self.hafiza.gorev_guncelle(cid, g.id, isci=isci.id, durum="calisiyor", deneme=deneme, baslangic=simdi())
             self.hafiza.olay(cid, "gorev_basladi", gorev=g.id, isci=isci.id, model=isci.model, deneme=deneme)
             self.bildir(f"▶  {g.id} [{g.rol}] → {isci.etiket}" + (f" (deneme {deneme})" if deneme > 1 else ""))
-            s = self._adaptor(isci).calistir(prompt, isci.model, klasor, True, None,
-                                             self.ayar.sinirlar.gorev_zaman_asimi_sn)
+            s = self._guvenli_calistir(isci, prompt, klasor, None)
             self.hafiza.olay(cid, "gorev_bitti", gorev=g.id, isci=isci.id, ok=s.ok, hata=s.hata[:500],
                              sure_sn=round(s.sure_sn, 1), kullanim=s.kullanim, maliyet_usd=s.maliyet_usd)
             if s.ok and s.metin.strip():
@@ -208,6 +222,14 @@ class Orkestrator:
         self.hafiza.gorev_guncelle(cid, g.id, durum="basarisiz", hata=son_hata[:2000], bitis=simdi())
         self.bildir(f"✖  {g.id} başarısız")
         return {"durum": "basarisiz", "hata": son_hata}
+
+    def _guvenli_calistir(self, isci: Isci, prompt: str, klasor: Path, sema: dict | None) -> CalismaSonucu:
+        """Adaptörde beklenmeyen bir istisna olsa da yedek işçiye geçilebilsin."""
+        try:
+            return self._adaptor(isci).calistir(prompt, isci.model, klasor, True, sema,
+                                                self.ayar.sinirlar.gorev_zaman_asimi_sn)
+        except Exception as e:
+            return CalismaSonucu(False, hata=f"adaptör hatası: {type(e).__name__}: {e}")
 
     def _adaptor(self, isci: Isci) -> Adaptor:
         try:
@@ -232,5 +254,3 @@ def plan_tablosu(plan: Plan, yon: Yonlendirici) -> str:
     return "\n".join(satirlar)
 
 
-def json_yazdir(veri) -> str:
-    return json.dumps(veri, ensure_ascii=False, indent=2, default=str)

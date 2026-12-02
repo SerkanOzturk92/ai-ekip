@@ -116,3 +116,28 @@ def test_gecersiz_plan_bir_kez_duzeltilir(ayar, hafiza):
     assert ork.calistir("iş").durum == "tamamlandi"
     assert sayac["n"] == 2
     assert "Döngüsel" in [c for c in x.cagrilar if c["sema"]][1]["prompt"]
+
+
+def test_birlestirme_basarisizsa_ham_cikti_raporlanir(ayar, hafiza):
+    plan = _plan(_g("kod", "a"))
+    ork, x, y = _kur(ayar, hafiza, plan)
+    for a in (x, y):
+        eski = a.cevaplar
+        a.cevaplar = (lambda e: lambda p, m, s: CalismaSonucu(False, hata="çöktü")
+                      if p.startswith("Sen ekip liderisin") else e(p, m, s))(eski)
+    ozet = ork.calistir("iş")
+    assert ozet.durum == "kismen"
+    metin = ozet.rapor_yolu.read_text(encoding="utf-8")
+    assert "Ham ajan çıktıları" in metin and "A çıktısı" in metin
+
+
+def test_adaptor_istisnasi_yedek_isciye_gecer(ayar, hafiza):
+    plan = _plan(_g("kod", "a"))
+
+    def patla(p, m, s):
+        raise OSError("WinError 206")
+
+    ork, x, y = _kur(ayar, hafiza, plan, x_davranis=patla)
+    ozet = ork.calistir("iş")
+    assert ozet.durum == "tamamlandi"
+    assert hafiza.gorevler(ozet.calisma_id)[0]["isci"] == "b"

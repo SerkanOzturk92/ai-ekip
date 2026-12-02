@@ -125,7 +125,8 @@ def test_agy_adaptor_basari_ve_plan_modu(tmp_path):
     assert gorulen["cmd"][-2:] == ["-p", "p"]
 
 
-def test_agy_uzun_prompt_dosyaya_yazilir_ve_silinir(tmp_path):
+def test_agy_uzun_prompt_dosyaya_yazilir_ve_silinir(tmp_path, monkeypatch):
+    monkeypatch.setenv("AI_EKIP_HOME", str(tmp_path / "ev"))
     gorulen = {}
 
     def calistirici(cmd, girdi, cwd, zaman):
@@ -137,6 +138,7 @@ def test_agy_uzun_prompt_dosyaya_yazilir_ve_silinir(tmp_path):
     uzun = "x" * 30_000
     assert AntigravityAdaptor(calistirici, ikili="agy").calistir(uzun, "", tmp_path).ok
     assert gorulen["icerik"] == uzun and not Path(gorulen["yol"]).exists()
+    assert Path(gorulen["yol"]).parent == tmp_path / "ev" / "talimatlar"  # proje klasörüne yazılmaz
 
 
 def test_kota_coz():
@@ -171,3 +173,23 @@ def test_hafiza_memo_akisi(hafiza):
     assert hafiza.memo_durum(mid, "onayli")
     assert hafiza.memolar("taslak") == [] and len(hafiza.memolar("onayli")) == 1
     assert not hafiza.memo_durum(9999, "onayli")
+
+
+def test_model_metnindeki_429_limit_sayilmaz(tmp_path):
+    cal = lambda *a: _cp(json.dumps({"is_error": False, "result": "HTTP 429 ve quota konularını inceledim"}))
+    s = ClaudeAdaptor(cal, ikili="claude").calistir("p", "opus", tmp_path)
+    assert s.ok and not s.limit_doldu
+
+
+def test_eksik_ikili_oserror_hataya_donusur(tmp_path):
+    def cal(*a):
+        raise FileNotFoundError("yok")
+    assert not ClaudeAdaptor(cal, ikili="claude").calistir("p", "", tmp_path).ok
+    assert not AntigravityAdaptor(cal, ikili="agy").calistir("p", "", tmp_path).ok
+
+
+def test_zaman_asiminda_surec_agaci_olur(tmp_path):
+    import sys
+    from ai_ekip.adaptorler import _calistir
+    with pytest.raises(subprocess.TimeoutExpired):
+        _calistir([sys.executable, "-c", "import time; time.sleep(30)"], None, tmp_path, 1)

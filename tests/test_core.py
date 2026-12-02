@@ -276,3 +276,11 @@ def test_agy_memo_tools_detects_registration(tmp_path):
     assert AntigravityAdapter(lambda *a: _cp(listing), binary="agy").memo_tools()
     assert not AntigravityAdapter(lambda *a: _cp(listing.replace("enabled", "disabled")), binary="agy").memo_tools()
     assert not AntigravityAdapter(lambda *a: _cp("NAME TYPE\n"), binary="agy").memo_tools()
+
+
+def test_version_flag(capsys):
+    from ai_team import __version__
+    from ai_team.cli import main
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    assert capsys.readouterr().out.strip() == f"ai-team {__version__}"

@@ -139,3 +139,11 @@ def test_notes_per_run_are_capped(server, monkeypatch):
 def test_health_check_passes():
     from ai_team.mcp_server import health_check
     assert health_check() == (True, "ok")
+
+
+def test_server_command_for_source_and_frozen_builds(monkeypatch):
+    from ai_team.mcp_server import server_command
+    assert server_command()[1:] == ["-m", "ai_team.mcp_server"]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Apps\ai-team\ai-team.exe")
+    assert server_command() == [r"C:\Apps\ai-team\ai-team.exe", "mcp", "serve"]

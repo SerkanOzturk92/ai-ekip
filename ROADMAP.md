@@ -39,6 +39,12 @@ Open work is tracked in [GitHub issues](https://github.com/SerkanOzturk92/ai-tea
 - [ ] Approval bound to the operation's content (hash); a changed operation needs new approval
 - [ ] The leader merges the changes, runs the tests and presents the diff
 
+## Packaging ✅ (v0.2)
+
+- [x] Interactive mode (`ai-team` without a command) and a desktop shortcut with an icon
+- [x] Windows build (PyInstaller, one-folder) with version info, per-user installer, user PATH
+- [x] Tag-driven release workflow and CI tests on Windows and Linux
+
 ## Phase 3: interface
 
 - [ ] Local web panel (daemon + WebSocket): live agent stream, model choices, approval centre, history, memo approval

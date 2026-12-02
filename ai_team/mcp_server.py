@@ -249,6 +249,8 @@ def health_check(timeout_s: int = 20) -> tuple[bool, str]:
 
 def server_command() -> list[str]:
     """The command an MCP client uses to start this server."""
+    if getattr(sys, "frozen", False):  # the built ai-team.exe serves it itself
+        return [sys.executable, "mcp", "serve"]
     return [sys.executable, "-m", "ai_team.mcp_server"]
 
 

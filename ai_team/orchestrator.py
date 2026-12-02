@@ -253,11 +253,12 @@ class Orchestrator:
     def _memo_env(self, run_id: str, task_id: str, worker_id: str) -> dict[str, str]:
         """Run context for the shared-memo MCP server the agent's CLI starts."""
         return {
-            "AI_TEAM_HOME": str(self.store.root),
+            # absolute: the server starts in the agent's working directory, not ours
+            "AI_TEAM_HOME": str(self.store.root.resolve()),
             "AI_TEAM_RUN_ID": run_id,
             "AI_TEAM_TASK_ID": task_id,
             "AI_TEAM_WORKER_ID": worker_id,
-            "AI_TEAM_SKILL_DIRS": os.pathsep.join(str(d) for d in self.config.skill_dirs),
+            "AI_TEAM_SKILL_DIRS": os.pathsep.join(str(d.resolve()) for d in self.config.skill_dirs),
         }
 
     def _safe_run(self, worker: Worker, prompt: str, workdir: Path, schema: dict | None,

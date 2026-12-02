@@ -178,10 +178,11 @@ def cmd_skills(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ai-team", description="A multi-model agent team built from your own AI subscriptions.")
+    p = argparse.ArgumentParser(prog="ai-team", description="A multi-model agent team built from your own AI subscriptions. "
+                                "Run without a command for interactive mode.")
     p.add_argument("--config", type=Path,
                    help="team TOML file (default: ./team.local.toml, ~/.ai-team/team.toml, built-in)")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")  # no command = interactive mode
 
     d = sub.add_parser("doctor", help="installed CLIs, logins, quotas and workers")
     d.add_argument("--check", action="store_true", help="send a tiny test request to each CLI")
@@ -218,6 +219,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     _utf8()
     args = build_parser().parse_args(argv)
+    if args.command is None:
+        from .interactive import main as interactive
+        return interactive(args.config)
     try:
         return int(args.func(args))
     except ConfigError as e:

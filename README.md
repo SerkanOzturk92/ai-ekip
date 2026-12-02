@@ -69,7 +69,8 @@ Run `ai-team` without a command. It shows which subscriptions are ready and how
 much quota is left, then asks for a job, shows the plan for your approval, runs
 it and offers to open the report. Commands inside: `/memo`, `/approve 3 4`
 (or `/approve all`), `/reject`, `/history`, `/project PATH`, `/help`, `/quit`.
-`Ctrl+C` stops all running agents and returns to the prompt.
+While agents work, a status line appears every 20 seconds and each note an
+agent writes to the shared memo is shown as it arrives. `Ctrl+C` stops all running agents and returns to the prompt.
 
 ### Commands
 
@@ -78,6 +79,7 @@ ai-team run "Review this project and write an improvement report" --project ./my
 ai-team run "..." --plan-only    # only show the plan and the model choices
 ai-team run "..." --yes          # start without asking for plan approval
 ai-team history                  # past runs
+ai-team status                   # live status of the latest run (from another terminal)
 ai-team history <id> --events    # which task ran on which model, why, how long
 ai-team memo list                # draft notes written by agents
 ai-team memo approve 3 4         # promote notes to the permanent shared memory

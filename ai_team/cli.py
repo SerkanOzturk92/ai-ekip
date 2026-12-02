@@ -133,6 +133,39 @@ def cmd_history(args) -> int:
     return 0
 
 
+def _since(iso: str | None) -> str:
+    if not iso:
+        return ""
+    from datetime import datetime, timezone
+    seconds = int((datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds())
+    m, s = divmod(max(seconds, 0), 60)
+    return f"{m}m {s:02d}s" if m else f"{s}s"
+
+
+def cmd_status(args) -> int:
+    """Live status of a run (the latest one by default), readable from another terminal."""
+    with Store(data_dir()) as store:
+        runs = [store.get_run(args.run)] if args.run else store.list_runs(1)
+        if not runs or runs[0] is None:
+            print("No runs yet." if not args.run else "Run not found.")
+            return 1
+        r = runs[0]
+        marks = {"done": "✅", "running": "⏳", "pending": "·", "failed": "✖", "skipped": "⏭", "cancelled": "⛔"}
+        print(f"{r['id']} — {r['status']} (started {_since(r['created_at'])} ago)")
+        print(r["request"][:100] + "\n")
+        for t in store.tasks(r["id"]):
+            took = (f"running for {_since(t['started_at'])}" if t["status"] == "running"
+                    else "" if not t["finished_at"] else "finished")
+            print(f"  {marks.get(t['status'], '?')} {t['id']:16} {t['status']:9} {t['worker'] or '-':20} {took}")
+        notes = store.memos(run=r["id"])
+        print(f"\n📝 {len(notes)} note(s) in the shared memo for this run")
+        for m in notes[-args.notes:]:
+            print(f"   {m['source_task'] or '?'}: {' '.join(m['content'].split())[:120]}")
+        if r["report_path"]:
+            print(f"\nReport: {r['report_path']}")
+    return 0
+
+
 def cmd_memo(args) -> int:
     with Store(data_dir()) as store:
         if args.action == "list":
@@ -202,6 +235,11 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--events", action="store_true")
     h.add_argument("--limit", type=int, default=20)
     h.set_defaults(func=cmd_history)
+
+    st = sub.add_parser("status", help="live status of the latest (or a given) run")
+    st.add_argument("run", nargs="?")
+    st.add_argument("--notes", type=int, default=5, help="how many of the newest notes to show")
+    st.set_defaults(func=cmd_status)
 
     m = sub.add_parser("memo", help="shared memory: list | approve ID.. | reject ID.. | add TEXT")
     m.add_argument("action", choices=["list", "approve", "reject", "add"])

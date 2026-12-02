@@ -176,3 +176,35 @@ def test_broken_memo_server_falls_back_to_memo_section(config, store, monkeypatc
     code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
     assert code["memo_env"] is None and "'## MEMO' heading" in code["prompt"]
     assert any("Shared-memo tools disabled: boom" in m for m in messages)
+
+
+def test_live_progress_shows_status_lines_and_new_notes(config, store):
+    def slow_with_note(p, m, s):
+        rid = store.list_runs(1)[0]["id"]
+        store.add_memo("Found the save system", "draft", rid, "code", "a")  # as if written through MCP
+        import time
+        time.sleep(0.8)
+        return RunResult(True, "done")
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a"), _t("review", "b", ["code"])), x_behaviour=slow_with_note)
+    orch.heartbeat_s = 0.3
+    messages = []
+    orch.notify = messages.append
+    assert orch.run("job").status == "completed"
+    assert any(m.startswith("⏳ working: code (") and "waiting: review" in m for m in messages)
+    assert any("📝 code: Found the save system" in m for m in messages)
+
+
+def test_leader_calls_show_a_heartbeat(config, store):
+    def slow_plan(p, m, s):
+        import time
+        time.sleep(0.8)
+        return RunResult(True, "{}", _plan(_t("code", "a")))
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")))
+    x.respond = lambda p, m, s: slow_plan(p, m, s) if s is not None else RunResult(True, "out")
+    orch.heartbeat_s = 0.3
+    messages = []
+    orch.notify = messages.append
+    orch.run("job")
+    assert any(m.strip().startswith("⏳ leader planning ·") for m in messages)

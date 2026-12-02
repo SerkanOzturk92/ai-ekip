@@ -3,6 +3,7 @@ and the leader synthesises the results."""
 from __future__ import annotations
 
 import os
+import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,9 @@ class Orchestrator:
         self.notify = notify
         self.skills: dict[str, Skill] = discover_skills(config.skill_dirs)
         self._memo_server_ok: bool | None = None
+        self.heartbeat_s = 20.0  # how often a status line is shown while agents work
+        self._task_worker: dict[str, str] = {}  # task id -> label of the worker running it now
+        self._last_memo_id = 0
 
     # ------------------------------------------------------------------ main flow
     def run(self, request: str, project: str | None = None,
@@ -71,7 +75,8 @@ class Orchestrator:
         last_error = ""
         for leader in leaders:
             self.notify(f"🧭 Leader ({leader.label}) {stage}...")
-            r = self._safe_run(leader, prompt, self.store.run_dir(run_id), schema)
+            r = self._with_heartbeat(f"leader {stage}",
+                                     lambda: self._safe_run(leader, prompt, self.store.run_dir(run_id), schema))
             self.store.event(run_id, f"leader_{stage}", worker=leader.id, ok=r.ok, error=r.error,
                              duration_s=round(r.duration_s, 1), cost_usd=r.cost_usd)
             if r.ok:
@@ -113,6 +118,10 @@ class Orchestrator:
         status = {tid: "pending" for tid in tasks}
         results: dict[str, dict] = {}
         active: dict[Future, str] = {}
+        started: dict[str, float] = {}
+        self._task_worker = {}
+        self._last_memo_id = max((m["id"] for m in self.store.memos(run=run_id)), default=0)
+        last_beat = time.monotonic()
 
         pool = ThreadPoolExecutor(max_workers=self.config.limits.max_parallel)
         try:
@@ -124,6 +133,7 @@ class Orchestrator:
                     if len(active) >= self.config.limits.max_parallel:
                         break
                     status[tid] = "running"
+                    started[tid] = time.monotonic()
                     deps = {d: (results[d]["text"], results[d]["path"]) for d in tasks[tid].depends_on}
                     active[pool.submit(self._run_task, run_id, request, plan, tasks[tid], deps, project)] = tid
                 if not active:
@@ -138,6 +148,10 @@ class Orchestrator:
                         results[tid] = {"status": "failed", "error": f"internal error: {e}"}
                         self.store.update_task(run_id, tid, status="failed", error=str(e), finished_at=now())
                     status[tid] = results[tid]["status"]
+                self._show_new_memos(run_id)
+                if time.monotonic() - last_beat >= self.heartbeat_s and active:
+                    last_beat = time.monotonic()
+                    self._show_status(status, started)
         except KeyboardInterrupt:
             killed = stop_all_processes()
             pool.shutdown(wait=False, cancel_futures=True)
@@ -174,6 +188,45 @@ class Orchestrator:
         self.store.event(run_id, "report", leader=leader_id, path=str(report), status=overall)
         return RunSummary(run_id, overall, report, status)
 
+    # ------------------------------------------------------------------ live progress
+    def _with_heartbeat(self, label: str, fn: Callable[[], RunResult]) -> RunResult:
+        """Run a blocking call while showing that it is still working."""
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(fn)
+        t0 = last = time.monotonic()
+        try:
+            while True:
+                done, _ = wait([future], timeout=0.5)
+                if done:
+                    return future.result()
+                if time.monotonic() - last >= self.heartbeat_s:
+                    last = time.monotonic()
+                    self.notify(f"   ⏳ {label} · {_elapsed(time.monotonic() - t0)}")
+        except KeyboardInterrupt:
+            stop_all_processes()
+            raise
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _show_status(self, status: dict[str, str], started: dict[str, float]) -> None:
+        nowt = time.monotonic()
+        running = [f"{tid} ({self._task_worker.get(tid, '?')}) {_elapsed(nowt - started[tid])}"
+                   for tid, s in status.items() if s == "running"]
+        waiting = [tid for tid, s in status.items() if s == "pending"]
+        done = sum(1 for s in status.values() if s == "done")
+        line = f"⏳ working: {', '.join(running)} · done {done}/{len(status)}"
+        if waiting:
+            line += f" · waiting: {', '.join(waiting)}"
+        self.notify(line)
+
+    def _show_new_memos(self, run_id: str) -> None:
+        """Show notes as agents write them through the shared-memo tools."""
+        for m in self.store.memos(run=run_id):
+            if m["id"] > self._last_memo_id:
+                self._last_memo_id = m["id"]
+                text = " ".join(m["content"].split())
+                self.notify(f"   📝 {m['source_task'] or '?'}: {text[:140]}{'…' if len(text) > 140 else ''}")
+
     def _mark_skipped(self, run_id: str, tasks: dict[str, Task], status: dict[str, str], results: dict) -> None:
         changed = True
         while changed:
@@ -206,6 +259,7 @@ class Orchestrator:
             memo_tools = self._memo_tools(worker)
             prompt = prompts.task_prompt(request, plan, t, deps, skills, approved, drafts, project, memo_tools)
             memo_env = self._memo_env(run_id, t.id, worker.id) if memo_tools else None
+            self._task_worker[t.id] = worker.label
             self.store.update_task(run_id, t.id, worker=worker.id, status="running", attempt=attempt, started_at=now())
             self.store.event(run_id, "task_started", task=t.id, worker=worker.id, model=worker.model, attempt=attempt)
             self.notify(f"▶  {t.id} [{t.role}] → {worker.label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
@@ -273,3 +327,8 @@ class Orchestrator:
                                memo_env)
         except Exception as e:
             return RunResult(False, error=f"adapter error: {type(e).__name__}: {e}")
+
+
+def _elapsed(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m}m {s:02d}s" if m else f"{s}s"

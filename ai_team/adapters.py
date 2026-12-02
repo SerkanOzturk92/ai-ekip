@@ -20,6 +20,9 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from .config import data_dir
+from .mcp_server import SERVER_NAME as MCP_SERVER_NAME
+from .mcp_server import TOOL_NAMES as MEMO_TOOLS
+from .mcp_server import server_command
 
 # The Windows command line is limited to ~32k characters. For CLIs that take
 # the prompt as an argument, longer prompts are written to a file instead.
@@ -57,6 +60,10 @@ class Adapter(Protocol):
 
     def quota(self) -> dict[str, float] | None: ...
 
+    def memo_tools(self) -> bool:
+        """True when agents on this adapter can call the shared-memo MCP tools."""
+        ...
+
     def run(
         self,
         prompt: str,
@@ -65,7 +72,10 @@ class Adapter(Protocol):
         read_only: bool = True,
         schema: dict | None = None,
         timeout_s: int = 900,
-    ) -> RunResult: ...
+        memo_env: dict[str, str] | None = None,
+    ) -> RunResult:
+        """memo_env: run context for the shared-memo MCP server; None = no memo tools."""
+        ...
 
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -96,11 +106,13 @@ def stop_all_processes() -> int:
     return len(procs)
 
 
-def _run(cmd: list[str], stdin: str | None, cwd: Path, timeout_s: int) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], stdin: str | None, cwd: Path, timeout_s: int,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     p = subprocess.Popen(
         cmd, cwd=str(cwd), stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **extra,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+        env={**os.environ, **env} if env else None, **extra,
     )
     with _PROCESS_LOCK:
         _PROCESSES.add(p)
@@ -157,7 +169,10 @@ class ClaudeAdapter:
     def quota(self) -> dict[str, float] | None:
         return None  # Claude Code does not report remaining quota in headless mode: unknown.
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+    def memo_tools(self) -> bool:
+        return bool(self._binary)  # the MCP server is passed per run with --mcp-config
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
         if not self._binary:
             return RunResult(False, error="claude CLI is not installed")
         cmd = [self._binary, "-p", "--output-format", "json", "--no-session-persistence"]
@@ -167,9 +182,14 @@ class ClaudeAdapter:
             cmd += ["--tools", "Read,Glob,Grep"]
         if schema is not None:
             cmd += ["--json-schema", json.dumps(schema, ensure_ascii=False)]
+        if memo_env is not None:
+            command, *args = server_command()
+            config = {"mcpServers": {MCP_SERVER_NAME: {"command": command, "args": args, "env": memo_env}}}
+            cmd += ["--mcp-config", json.dumps(config, ensure_ascii=False), "--strict-mcp-config",
+                    "--allowedTools", ",".join(f"mcp__{MCP_SERVER_NAME}__{t}" for t in MEMO_TOOLS)]
         t0 = time.monotonic()
         try:
-            p = self._runner(cmd, prompt, Path(workdir), timeout_s)
+            p = self._runner(cmd, prompt, Path(workdir), timeout_s, None)
         except subprocess.TimeoutExpired:
             return RunResult(False, error=f"timed out ({timeout_s} s)", duration_s=time.monotonic() - t0)
         except OSError as e:
@@ -201,6 +221,7 @@ class AntigravityAdapter:
     def __init__(self, runner: Runner = _run, binary: str | None = None):
         self._runner = runner
         self._binary = binary or shutil.which("agy")
+        self._memo_registered: bool | None = None
 
     def status(self, check_login: bool = False) -> Status:
         if not self._binary:
@@ -215,12 +236,42 @@ class AntigravityAdapter:
         if not self._binary:
             return None
         try:
-            p = self._runner([self._binary, "usage"], None, Path.cwd(), 60)
+            p = self._runner([self._binary, "usage"], None, Path.cwd(), 60, None)
         except (subprocess.TimeoutExpired, OSError):
             return None
         return parse_quota(p.stdout)
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+    def memo_tools(self) -> bool:
+        """The memo server must be registered once in agy's own config (`ai-team mcp install`)."""
+        if self._memo_registered is None:
+            self._memo_registered = self._is_registered()
+        return self._memo_registered
+
+    def _is_registered(self) -> bool:
+        if not self._binary:
+            return False
+        try:
+            p = self._runner([self._binary, "mcp", "list"], None, Path.cwd(), 60, None)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return any(line.split()[:1] == [MCP_SERVER_NAME] and "enabled" in line.split()
+                   for line in (p.stdout or "").splitlines())
+
+    def register_memo_server(self) -> tuple[bool, str]:
+        if not self._binary:
+            return False, "agy is not installed"
+        p = self._runner([self._binary, "mcp", "add", MCP_SERVER_NAME, *server_command()], None, Path.cwd(), 60, None)
+        self._memo_registered = None
+        return p.returncode == 0, (p.stdout or p.stderr).strip()
+
+    def unregister_memo_server(self) -> tuple[bool, str]:
+        if not self._binary:
+            return False, "agy is not installed"
+        p = self._runner([self._binary, "mcp", "remove", MCP_SERVER_NAME], None, Path.cwd(), 60, None)
+        self._memo_registered = None
+        return p.returncode == 0, (p.stdout or p.stderr).strip()
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
         if not self._binary:
             return RunResult(False, error="agy is not installed")
         if schema is not None:
@@ -246,12 +297,17 @@ class AntigravityAdapter:
             )
         cmd = [self._binary, "--output-format", "json", "--print-timeout", f"{timeout_s}s",
                "--mode", "plan" if read_only else "accept-edits", *extra_dirs]
+        if memo_env is not None:
+            # session-only allow rules: headless agy auto-denies MCP tools otherwise.
+            # The run context reaches the globally registered server through the environment.
+            allow = [f"mcp({MCP_SERVER_NAME}/{t})" for t in MEMO_TOOLS]
+            cmd += ["--settings", json.dumps({"permissions": {"allow": allow}})]
         if model:
             cmd += ["--model", model]
         cmd += ["-p", prompt]
         t0 = time.monotonic()
         try:
-            p = self._runner(cmd, None, Path(workdir), timeout_s + 60)
+            p = self._runner(cmd, None, Path(workdir), timeout_s + 60, memo_env)
         except subprocess.TimeoutExpired:
             return RunResult(False, error=f"timed out ({timeout_s} s)", duration_s=time.monotonic() - t0)
         except OSError as e:
@@ -265,6 +321,11 @@ class AntigravityAdapter:
             err = (p.stderr or p.stdout or "empty output").strip()
             return RunResult(False, error=err[:2000], rate_limited=_is_rate_limited(p.stderr), duration_s=duration)
         text = str(d.get("response") or "")
+        denied = [a.get("action", "?") for a in d.get("denied_actions") or [] if isinstance(a, dict)]
+        if not text.strip() and denied:
+            # a denied action ends agy's headless turn without output
+            return RunResult(False, error=f"the agent tried an action that is not allowed here: {', '.join(denied)}",
+                             duration_s=duration)
         if d.get("status") != "SUCCESS":
             err = f"{d.get('status')}: {d.get('error') or text}"
             limited = _is_rate_limited(p.stderr, str(d.get("error") or ""))
@@ -312,7 +373,10 @@ class CodexAdapter:
     def quota(self):
         return None
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+    def memo_tools(self) -> bool:
+        return False
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
         return RunResult(False, error="The Codex adapter is not supported yet (untested).")
 
 

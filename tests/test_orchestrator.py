@@ -136,3 +136,43 @@ def test_adapter_exception_falls_back_to_next_worker(config, store):
     summary = orch.run("job")
     assert summary.status == "completed"
     assert store.tasks(summary.run_id)[0]["worker"] == "b"
+
+
+def test_memo_tools_get_run_context_and_prompt(config, store, monkeypatch):
+    monkeypatch.setattr(Orchestrator, "memo_health_check", staticmethod(lambda: (True, "ok")))
+    orch, x, y = _setup(config, store, _plan(_t("code", "a"), _t("analysis", "b", capability="analysis")))
+    x.memo = True  # x supports the memo tools, y does not
+    summary = orch.run("job")
+    assert summary.status == "completed"
+    code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
+    env = code["memo_env"]
+    assert env["AI_TEAM_RUN_ID"] == summary.run_id and env["AI_TEAM_TASK_ID"] == "code" and env["AI_TEAM_WORKER_ID"] == "a"
+    assert env["AI_TEAM_HOME"] == str(store.root)
+    assert "memo_write" in code["prompt"] and "## MEMO' heading" not in code["prompt"]
+    analysis = next(c for c in _task_calls(y) if "YOUR TASK (analysis)" in c["prompt"])
+    assert analysis["memo_env"] is None and "'## MEMO' heading" in analysis["prompt"]
+    leader_calls = [c for c in x.calls if c["schema"] is not None or c["prompt"].startswith(SYNTHESIS)]
+    assert all(c["memo_env"] is None for c in leader_calls)
+
+
+def test_memo_section_does_not_duplicate_notes_written_via_mcp(config, store):
+    def respond(p, m, s):
+        rid = store.list_runs(1)[0]["id"]
+        store.add_memo("Uses PostgreSQL", "draft", rid, "code", "a")  # as if written through MCP
+        return RunResult(True, "done\n\n## MEMO\n- Uses PostgreSQL\n- Has no cache")
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")), x_behaviour=respond)
+    summary = orch.run("job")
+    assert sorted(m["content"] for m in store.memos(run=summary.run_id)) == ["Has no cache", "Uses PostgreSQL"]
+
+
+def test_broken_memo_server_falls_back_to_memo_section(config, store, monkeypatch):
+    monkeypatch.setattr(Orchestrator, "memo_health_check", staticmethod(lambda: (False, "boom")))
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")))
+    x.memo = True
+    messages = []
+    orch.notify = messages.append
+    assert orch.run("job").status == "completed"
+    code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
+    assert code["memo_env"] is None and "'## MEMO' heading" in code["prompt"]
+    assert any("Shared-memo tools disabled: boom" in m for m in messages)

@@ -72,6 +72,8 @@ class Store:
         self._db = sqlite3.connect(self.root / "team.db", check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
+        # agents' MCP server processes write to the same database concurrently
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
 

@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .adapters import default_adapters
+from .adapters import AntigravityAdapter, default_adapters
 from .config import ConfigError, data_dir, load_config
 from .orchestrator import Orchestrator, TeamError
 from .plan import Plan
@@ -43,9 +43,15 @@ def cmd_doctor(args) -> int:
         st = a.status(check_login=args.check)
         mark = "✅" if st.installed and st.logged_in is not False else "❌"
         print(f"  {mark} {name:7} {st.detail}")
+        if st.installed and getattr(a, "supported", True):
+            memo = "yes" if a.memo_tools() else "no" + (" (run: ai-team mcp install)" if name == "agy" else "")
+            print(f"       shared-memo tools: {memo}")
         quota = a.quota() if st.installed else None
         for group, percent in (quota or {}).items():
             print(f"       quota: {group}: {percent:.0f}% left")
+    from .mcp_server import health_check
+    ok, detail = health_check()
+    print(f"\nShared-memo MCP server: {'✅ ok' if ok else '❌ ' + detail}")
     router = Router(config, adapters)
     print("\nWorkers (subscription + model):")
     for s in router.states.values():
@@ -151,6 +157,19 @@ def cmd_memo(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    if args.action == "serve":
+        from .mcp_server import main as serve
+        serve()
+        return 0
+    agy = AntigravityAdapter()
+    ok, message = agy.register_memo_server() if args.action == "install" else agy.unregister_memo_server()
+    print(message or ("done" if ok else "failed"))
+    if ok and args.action == "install":
+        print("Antigravity agents can now use the shared-memo tools. Undo with: ai-team mcp uninstall")
+    return 0 if ok else 1
+
+
 def cmd_skills(args) -> int:
     config = load_config(args.config)
     for s in discover_skills(config.skill_dirs).values():
@@ -186,6 +205,10 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("value", nargs="*")
     m.add_argument("--all", action="store_true")
     m.set_defaults(func=cmd_memo)
+
+    mc = sub.add_parser("mcp", help="shared-memo MCP server: serve | install (register in agy) | uninstall")
+    mc.add_argument("action", choices=["serve", "install", "uninstall"])
+    mc.set_defaults(func=cmd_mcp)
 
     s = sub.add_parser("skills", help="list shared skills")
     s.set_defaults(func=cmd_skills)

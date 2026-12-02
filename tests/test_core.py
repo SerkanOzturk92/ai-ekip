@@ -116,7 +116,7 @@ def _cp(stdout="", stderr="", rc=0):
 def test_claude_adapter_structured_output_and_flags(tmp_path):
     seen = {}
 
-    def runner(cmd, stdin, cwd, timeout):
+    def runner(cmd, stdin, cwd, timeout, env=None):
         seen.update(cmd=cmd, stdin=stdin)
         return _cp(json.dumps({"is_error": False, "result": "{}", "structured_output": {"x": 1},
                                "total_cost_usd": 0.01, "usage": {"output_tokens": 3}}))
@@ -149,7 +149,7 @@ def test_missing_binary_oserror_becomes_failed_result(tmp_path):
 def test_agy_adapter_success_and_plan_mode(tmp_path):
     seen = {}
 
-    def runner(cmd, stdin, cwd, timeout):
+    def runner(cmd, stdin, cwd, timeout, env=None):
         seen["cmd"] = cmd
         return _cp('{"status":"SUCCESS","response":"answer","usage":{"total_tokens":5}}')
 
@@ -163,7 +163,7 @@ def test_agy_long_prompt_goes_to_own_folder_and_is_deleted(tmp_path, monkeypatch
     monkeypatch.setenv("AI_TEAM_HOME", str(tmp_path / "home"))
     seen = {}
 
-    def runner(cmd, stdin, cwd, timeout):
+    def runner(cmd, stdin, cwd, timeout, env=None):
         path = cmd[-1].split("in this file: ")[1].split("\n")[0]
         seen.update(content=Path(path).read_text(encoding="utf-8"), path=path, cmd=cmd)
         return _cp('{"status":"SUCCESS","response":"ok"}')
@@ -212,3 +212,67 @@ def test_memo_lifecycle(store):
     assert store.set_memo_status(mid, "approved")
     assert store.memos("draft") == [] and len(store.memos("approved")) == 1
     assert not store.set_memo_status(9999, "approved")
+
+
+# --- shared-memo MCP wiring in adapters ------------------------------------------
+MEMO_ENV = {"AI_TEAM_HOME": "h", "AI_TEAM_RUN_ID": "r1", "AI_TEAM_TASK_ID": "t1",
+            "AI_TEAM_WORKER_ID": "w1", "AI_TEAM_SKILL_DIRS": ""}
+
+
+def test_claude_gets_per_run_mcp_config_and_allowed_tools(tmp_path):
+    seen = {}
+
+    def runner(cmd, stdin, cwd, timeout, env=None):
+        seen["cmd"] = cmd
+        return _cp(json.dumps({"is_error": False, "result": "ok"}))
+
+    assert ClaudeAdapter(runner, binary="claude").run("p", "opus", tmp_path, memo_env=MEMO_ENV).ok
+    cmd = seen["cmd"]
+    config = json.loads(cmd[cmd.index("--mcp-config") + 1])
+    server = config["mcpServers"]["ai-team"]
+    assert server["args"][-1] == "ai_team.mcp_server" and server["env"]["AI_TEAM_RUN_ID"] == "r1"
+    assert "--strict-mcp-config" in cmd
+    allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
+    assert "mcp__ai-team__memo_write" in allowed and "mcp__ai-team__memo_read" in allowed
+    assert cmd[cmd.index("--tools") + 1] == "Read,Glob,Grep"  # still read-only
+
+
+def test_claude_without_memo_env_has_no_mcp(tmp_path):
+    seen = {}
+
+    def runner(cmd, stdin, cwd, timeout, env=None):
+        seen["cmd"] = cmd
+        return _cp(json.dumps({"is_error": False, "result": "ok"}))
+
+    ClaudeAdapter(runner, binary="claude").run("p", "opus", tmp_path)
+    assert "--mcp-config" not in seen["cmd"]
+
+
+def test_agy_passes_context_by_env_and_session_allow_rules(tmp_path):
+    seen = {}
+
+    def runner(cmd, stdin, cwd, timeout, env=None):
+        seen.update(cmd=cmd, env=env)
+        return _cp('{"status":"SUCCESS","response":"ok"}')
+
+    assert AntigravityAdapter(runner, binary="agy").run("p", "m", tmp_path, memo_env=MEMO_ENV).ok
+    cmd = seen["cmd"]
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert "mcp(ai-team/memo_write)" in settings["permissions"]["allow"]
+    assert seen["env"]["AI_TEAM_TASK_ID"] == "t1"
+    assert cmd[cmd.index("--mode") + 1] == "plan"
+
+
+def test_agy_denied_action_with_empty_output_is_a_clear_failure(tmp_path):
+    runner = lambda *a: _cp('{"status":"SUCCESS","response":"",'
+                            '"denied_actions":[{"action":"write_file","display_name":"Edit"}]}')
+    r = AntigravityAdapter(runner, binary="agy").run("p", "m", tmp_path)
+    assert not r.ok and "write_file" in r.error
+
+
+def test_agy_memo_tools_detects_registration(tmp_path):
+    listing = ("NAME     TYPE   STATUS   COMMAND/URL\n"
+               "ai-team  stdio  enabled  python -m ai_team.mcp_server\n")
+    assert AntigravityAdapter(lambda *a: _cp(listing), binary="agy").memo_tools()
+    assert not AntigravityAdapter(lambda *a: _cp(listing.replace("enabled", "disabled")), binary="agy").memo_tools()
+    assert not AntigravityAdapter(lambda *a: _cp("NAME TYPE\n"), binary="agy").memo_tools()

@@ -77,8 +77,18 @@ RULES:
 """
 
 
+MEMO_TOOLS_RULE = """- You have the 'ai-team' MCP tools: memo_read, memo_write, skill_list, skill_get.
+  Call memo_read before you start: agents running in parallel may already have added notes.
+  Call memo_write once for each important, lasting finding as soon as you find it (one short fact
+  per call) so the other agents can use it right away. Do not add a '## MEMO' section."""
+
+MEMO_SECTION_RULE = """- Put important, lasting findings the other agents should know at the very end under a single
+  '## MEMO' heading as short bullet points (omit the section if there are none)."""
+
+
 def task_prompt(request: str, plan: Plan, task: Task, dependency_outputs: dict[str, tuple[str, Path]],
-                skills: list[Skill], approved: list[str], drafts: list[str], project: str | None) -> str:
+                skills: list[Skill], approved: list[str], drafts: list[str], project: str | None,
+                memo_tools: bool = False) -> str:
     others = "\n".join(f"- {t.id} ({t.role}): {t.title}" for t in plan.tasks if t.id != task.id)
     deps = "\n\n".join(
         f"### Output of {tid}\n{_truncate(text, MAX_DEPENDENCY_CHARS, path)}"
@@ -101,7 +111,7 @@ YOUR TASK ({task.id}): {task.title}
 
 {project_line}
 
-SHARED MEMORY:
+SHARED MEMORY (as of your start{"; use memo_read for newer notes" if memo_tools else ""}):
 {_memo_text(approved, drafts)}
 {"" if not deps else chr(10) + "OUTPUTS OF THE TASKS YOU DEPEND ON:" + chr(10) + deps}
 {"" if not skill_text else chr(10) + "SKILLS YOU MUST USE:" + chr(10) + skill_text}
@@ -109,8 +119,7 @@ SHARED MEMORY:
 OUTPUT RULES:
 - Return your result as Markdown; be clear and concrete so the leader can merge it.
 - Do not present uncertain things as facts; say what you did not verify.
-- Put important, lasting findings the other agents should know at the very end under a single
-  '## MEMO' heading as short bullet points (omit the section if there are none).
+{MEMO_TOOLS_RULE if memo_tools else MEMO_SECTION_RULE}
 - {LANGUAGE_RULE}
 """
 

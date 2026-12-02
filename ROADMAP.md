@@ -34,10 +34,15 @@ Open work is tracked in [GitHub issues](https://github.com/SerkanOzturk92/ai-tea
 
 ## Phase 2: controlled write access
 
-- [ ] Each coding agent works in its own git worktree, never in the main working tree (#7)
-- [ ] Per-operation approval queue for file writes, commands, package installs, commit and push
-- [ ] Approval bound to the operation's content (hash); a changed operation needs new approval
-- [ ] The leader merges the changes, runs the tests and presents the diff
+- [x] Each coding agent works in its own git worktree, never in the main working tree (#7)
+- [x] File edits: the agent edits freely inside its worktree; the result is one patch per change that the
+      user applies or rejects (`ai-team changes`, `/apply`)
+- [x] Approval bound to the patch content (SHA-256); a changed patch is refused
+- [x] Only CLIs that confine edits to the working directory can write (Claude Code today)
+- [ ] Commands (builds, tests, package installs) through a per-operation approval queue
+- [ ] Run the project's tests on a change before it is presented
+- [ ] Commit and push on approval
+- [ ] Antigravity as a writer once its edits can be confined to the workspace
 
 ## Packaging ✅ (v0.2)
 

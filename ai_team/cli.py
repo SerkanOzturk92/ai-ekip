@@ -13,6 +13,7 @@ from .plan import Plan
 from .router import Router
 from .skills import discover_skills
 from .store import Store
+from .workspace import WorkspaceError, apply_change, describe_change, is_git_repo, reject_change
 
 
 def _utf8() -> None:
@@ -27,11 +28,12 @@ def format_plan(plan: Plan, router: Router) -> str:
         lines.append(f"Step {n}{' (parallel)' if len(layer) > 1 else ''}:")
         for tid in layer:
             t = next(x for x in plan.tasks if x.id == tid)
-            order, why = router.select(t.capability, t.worker)
+            order, why = router.select(t.capability, t.worker, writes=t.writes)
             worker = order[0].label if order else "— (no suitable worker)"
             deps = f" ← {', '.join(t.depends_on)}" if t.depends_on else ""
             skills = f" | skills: {', '.join(t.skills)}" if t.skills else ""
-            lines.append(f"  • {t.id} [{t.role}] {t.title}{deps}")
+            writes = " ✏ changes code (isolated worktree, your approval before it reaches the project)" if t.writes else ""
+            lines.append(f"  • {t.id} [{t.role}] {t.title}{deps}{writes}")
             lines.append(f"      model: {worker} — {t.rationale or why}{skills}")
     return "\n".join(lines)
 
@@ -80,8 +82,11 @@ def cmd_run(args) -> int:
             print(f"Project folder not found: {p}", file=sys.stderr)
             return 2
         project = str(p)
+    if args.write and not (project and is_git_repo(project)):
+        print("--write needs --project pointing to the root of a git repository.", file=sys.stderr)
+        return 2
     with Store(data_dir()) as store:
-        orch = Orchestrator(config, default_adapters(), store)
+        orch = Orchestrator(config, default_adapters(), store, allow_writes=args.write)
 
         def approve(plan: Plan) -> bool:
             print("\n" + format_plan(plan, orch.router) + "\n")
@@ -108,6 +113,10 @@ def cmd_run(args) -> int:
         drafts = store.memos("draft", run=summary.run_id)
         if drafts:
             print(f"{len(drafts)} draft memo(s) awaiting approval: ai-team memo list")
+        for cid in summary.changes:
+            print("\nProposed code change:\n  " + describe_change(store.get_change(cid)))
+        if summary.changes:
+            print("Review: ai-team changes show ID · apply: ai-team changes apply ID · reject: ai-team changes reject ID")
     return 0 if summary.status in ("completed", "rejected") else 1
 
 
@@ -191,6 +200,38 @@ def cmd_memo(args) -> int:
     return 0
 
 
+def cmd_changes(args) -> int:
+    with Store(data_dir()) as store:
+        if args.action == "list":
+            rows = store.changes(None if args.all else "proposed")
+            if not rows:
+                print("No proposed code changes." + ("" if args.all else " (--all shows decided ones)"))
+            for c in rows:
+                print(describe_change(c))
+            return 0
+        if args.id is None:
+            print(f"Usage: ai-team changes {args.action} ID", file=sys.stderr)
+            return 2
+        c = store.get_change(args.id)
+        if c is None:
+            print(f"Change #{args.id} not found.", file=sys.stderr)
+            return 1
+        if args.action == "show":
+            print(describe_change(c) + "\n")
+            sys.stdout.write(Path(c["patch_path"]).read_text(encoding="utf-8", errors="replace"))
+            return 0
+        if args.action == "reject":
+            ok = reject_change(store, args.id)
+            print(f"Change #{args.id} rejected." if ok else f"Change #{args.id} is already {c['status']}.")
+            return 0 if ok else 1
+        try:
+            print(apply_change(store, args.id))
+        except WorkspaceError as e:
+            print(f"✖ {e}", file=sys.stderr)
+            return 1
+    return 0
+
+
 def cmd_mcp(args) -> int:
     if args.action == "serve":
         from .mcp_server import main as serve
@@ -228,6 +269,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--project", help="project folder the agents may read")
     r.add_argument("--yes", action="store_true", help="approve the plan without asking")
     r.add_argument("--plan-only", action="store_true", help="show the plan, do not run it")
+    r.add_argument("--write", action="store_true",
+                   help="allow code changes: writing agents work in isolated git worktrees and you apply "
+                        "their patches afterwards (needs --project at a git repository root)")
     r.set_defaults(func=cmd_run)
 
     h = sub.add_parser("history", help="past runs")
@@ -246,6 +290,12 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("value", nargs="*")
     m.add_argument("--all", action="store_true")
     m.set_defaults(func=cmd_memo)
+
+    ch = sub.add_parser("changes", help="code changes proposed by writing agents: list | show ID | apply ID | reject ID")
+    ch.add_argument("action", choices=["list", "show", "apply", "reject"])
+    ch.add_argument("id", nargs="?", type=int)
+    ch.add_argument("--all", action="store_true", help="also list applied and rejected changes")
+    ch.set_defaults(func=cmd_changes)
 
     mc = sub.add_parser("mcp", help="shared-memo MCP server: serve | install (register in agy) | uninstall")
     mc.add_argument("action", choices=["serve", "install", "uninstall"])

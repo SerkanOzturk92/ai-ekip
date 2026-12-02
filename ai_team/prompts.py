@@ -33,7 +33,8 @@ def _memo_text(approved: list[str], drafts: list[str]) -> str:
 
 
 def planning_prompt(request: str, router: Router, skills: dict[str, Skill], limits: Limits,
-                    project: str | None, approved_memos: list[str], previous_error: str = "") -> str:
+                    project: str | None, approved_memos: list[str], previous_error: str = "",
+                    writers: list[str] | None = None) -> str:
     workers = []
     for s in router.states.values():
         if not router.is_available(s.worker.id):
@@ -43,6 +44,21 @@ def planning_prompt(request: str, router: Router, skills: dict[str, Skill], limi
         workers.append(f"- {s.worker.id}: {s.worker.label} | quota: {quota} | strengths: {strengths}")
     skill_list = "\n".join(f"- {s.name}: {s.description}" for s in skills.values()) or "(no skills)"
     project_line = f"Project folder (agents can read it): {project}" if project else "No project folder was given."
+    if writers is None:
+        write_rule = ("- Agents run READ-ONLY: they cannot change files or run commands. Their output is text. "
+                      "Set 'writes' to false.")
+    elif not writers:
+        write_rule = ("- Writing is allowed in this run, but no available worker can write code. "
+                      "Plan read-only tasks only ('writes': false).")
+    else:
+        write_rule = f"""- The user allowed CODE CHANGES in this run. Set 'writes': true on a task that must change
+  project files. Such a task runs in its own isolated copy of the project (a git worktree); its edits reach
+  the project only after the user reviews and applies them. Only these workers can write: {", ".join(writers)}.
+  Writing agents can edit files but cannot run commands (no builds, no tests).
+- Keep writing tasks few. Two writing tasks that run in parallel must not touch the same files.
+  A writing task may depend on at most one other writing task; it then continues from that task's code.
+- A review task that depends on a writing task reads the changed code; put it after the writing task.
+- All other tasks: 'writes': false."""
     error = f"\n\nYOUR PREVIOUS PLAN WAS REJECTED. Fix this error: {previous_error}" if previous_error else ""
     return f"""You lead an AI team. Split the user's request into subtasks and pick the best worker
 (subscription + model) for each one. Do not do the work yourself; return only the plan as JSON.
@@ -71,7 +87,7 @@ RULES:
   code on another).
 - 'instructions' must be self-contained, clear and complete; each agent only sees its own instructions.
 - Do not add a task that merges the results; you will synthesise them yourself afterwards.
-- Agents currently run READ-ONLY: they cannot change files or run commands. Their output is text.
+{write_rule}
 - Keep 'id' short (letters, digits, - and _).
 - {LANGUAGE_RULE}{error}
 """
@@ -88,17 +104,29 @@ MEMO_SECTION_RULE = """- Put important, lasting findings the other agents should
 
 def task_prompt(request: str, plan: Plan, task: Task, dependency_outputs: dict[str, tuple[str, Path]],
                 skills: list[Skill], approved: list[str], drafts: list[str], project: str | None,
-                memo_tools: bool = False) -> str:
+                memo_tools: bool = False, workdir: Path | None = None) -> str:
     others = "\n".join(f"- {t.id} ({t.role}): {t.title}" for t in plan.tasks if t.id != task.id)
     deps = "\n\n".join(
         f"### Output of {tid}\n{_truncate(text, MAX_DEPENDENCY_CHARS, path)}"
         for tid, (text, path) in dependency_outputs.items()
     )
     skill_text = "\n\n".join(f"### Skill: {s.name} ({s.path})\n{s.content()}" for s in skills)
-    project_line = (
-        f"Your working directory is the project folder: {project}. You may read files; you may NOT change them."
-        if project else "There is no project folder for this job."
-    )
+    if task.writes:
+        project_line = (
+            f"Your working directory is an isolated copy of the project (a git worktree): {workdir}.\n"
+            "CHANGE THE CODE THERE to complete your task: edit and create files only inside this directory.\n"
+            "You cannot run commands (no builds, no tests), so read the surrounding code carefully and keep "
+            "changes consistent. Do the change completely; do not leave TODOs for the work you were asked to do.\n"
+            "The user reviews your changes before they reach the real project. In your answer, list the files "
+            "you changed and why, and what should be tested."
+        )
+    elif workdir is not None:
+        project_line = (f"Your working directory is a copy of the project that already contains the code changes "
+                        f"of the task you depend on: {workdir}. You may read files; you may NOT change them.")
+    elif project:
+        project_line = f"Your working directory is the project folder: {project}. You may read files; you may NOT change them."
+    else:
+        project_line = "There is no project folder for this job."
     return f"""You are the '{task.role}' on an AI team. The team leader gave you the task below.
 
 THE TEAM'S OVERALL REQUEST: {request}

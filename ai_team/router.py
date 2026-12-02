@@ -63,21 +63,30 @@ class Router:
         if worker_id in self.states:
             self.states[worker_id].reason = reason
 
-    def rank(self, capability: str) -> list[Worker]:
-        candidates = [s.worker for s in self.states.values() if self.is_available(s.worker.id)]
+    def can_write(self, worker_id: str) -> bool:
+        adapter = self.adapters.get(self.config.worker(worker_id).adapter)
+        return bool(getattr(adapter, "can_write", False))
+
+    def rank(self, capability: str, writes: bool = False) -> list[Worker]:
+        candidates = [s.worker for s in self.states.values() if self.is_available(s.worker.id)
+                      and (not writes or self.can_write(s.worker.id))]
         return sorted(candidates, key=lambda w: (-w.score(capability), w.id))
 
-    def select(self, capability: str, preferred: str | None = None) -> tuple[list[Worker], str]:
-        """Return the attempt order and an explanation. A usable preferred worker goes first."""
-        order = self.rank(capability)
+    def select(self, capability: str, preferred: str | None = None,
+               writes: bool = False) -> tuple[list[Worker], str]:
+        """Return the attempt order and an explanation. A usable preferred worker goes first.
+
+        writes: only workers whose CLI can be confined to a worktree.
+        """
+        order = self.rank(capability, writes)
         if not order:
-            return [], "no usable worker"
-        if preferred and self.is_available(preferred):
+            return [], "no usable worker" + (" that can write code" if writes else "")
+        if preferred and self.is_available(preferred) and (not writes or self.can_write(preferred)):
             chosen = self.config.worker(preferred)
             order = [chosen] + [w for w in order if w.id != preferred]
             why = f"chosen by leader: {preferred} ({capability} {chosen.score(capability):.2f})"
         else:
-            prefix = "" if not preferred else f"leader's choice {preferred} is unavailable; "
+            prefix = "" if not preferred else f"leader's choice {preferred} is unavailable{' for writing' if writes else ''}; "
             why = f"{prefix}highest '{capability}' score: {order[0].id} ({order[0].score(capability):.2f})"
         return order[: self.config.limits.max_attempts], why
 

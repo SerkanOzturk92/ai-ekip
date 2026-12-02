@@ -14,8 +14,11 @@ from ai_team.store import Store
 class FakeAdapter:
     """Mimics an adapter without calling a real CLI."""
 
-    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0, memo=False):
+    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0, memo=False,
+                 can_write=False, on_run=None):
         self.name = name
+        self.can_write = can_write
+        self.on_run = on_run  # on_run(workdir, prompt, read_only): e.g. edit files like a writing agent
         self.respond = respond or (lambda prompt, model, schema: RunResult(True, f"{name}:{model} output"))
         self._installed = installed
         self._quota = quota
@@ -40,9 +43,13 @@ class FakeAdapter:
             self.concurrent += 1
             self.max_concurrent = max(self.max_concurrent, self.concurrent)
             self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only,
-                               "memo_env": memo_env})
+                               "memo_env": memo_env, "workdir": Path(workdir)})
         try:
             time.sleep(self.delay)
+            if self.on_run is not None and schema is None:
+                result = self.on_run(Path(workdir), prompt, read_only)
+                if result is not None:
+                    return result
             return self.respond(prompt, model, schema)
         finally:
             with self._lock:

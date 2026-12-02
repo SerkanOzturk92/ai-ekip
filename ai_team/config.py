@@ -54,7 +54,8 @@ class TeamConfig:
 
 def data_dir() -> Path:
     """Run records, the database and personal skills live here."""
-    return Path(os.environ.get("AI_TEAM_HOME", Path.home() / ".ai-team")).expanduser()
+    # an empty value counts as unset (it must not silently mean "the current folder")
+    return Path(os.environ.get("AI_TEAM_HOME") or Path.home() / ".ai-team").expanduser()
 
 
 def _read_raw(path: Path | None) -> dict:

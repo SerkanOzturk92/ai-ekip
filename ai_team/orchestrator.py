@@ -2,6 +2,7 @@
 and the leader synthesises the results."""
 from __future__ import annotations
 
+import os
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ class Orchestrator:
         self.router = router or Router(config, adapters)
         self.notify = notify
         self.skills: dict[str, Skill] = discover_skills(config.skill_dirs)
+        self._memo_server_ok: bool | None = None
 
     # ------------------------------------------------------------------ main flow
     def run(self, request: str, project: str | None = None,
@@ -201,19 +203,24 @@ class Orchestrator:
         for attempt, worker in enumerate(order, 1):
             approved = [m["content"] for m in self.store.memos("approved")]
             drafts = [m["content"] for m in self.store.memos("draft", run=run_id)]
-            prompt = prompts.task_prompt(request, plan, t, deps, skills, approved, drafts, project)
+            memo_tools = self._memo_tools(worker)
+            prompt = prompts.task_prompt(request, plan, t, deps, skills, approved, drafts, project, memo_tools)
+            memo_env = self._memo_env(run_id, t.id, worker.id) if memo_tools else None
             self.store.update_task(run_id, t.id, worker=worker.id, status="running", attempt=attempt, started_at=now())
             self.store.event(run_id, "task_started", task=t.id, worker=worker.id, model=worker.model, attempt=attempt)
             self.notify(f"▶  {t.id} [{t.role}] → {worker.label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
-            r = self._safe_run(worker, prompt, workdir, None)
+            r = self._safe_run(worker, prompt, workdir, None, memo_env)
             self.store.event(run_id, "task_finished", task=t.id, worker=worker.id, ok=r.ok, error=r.error[:500],
                              duration_s=round(r.duration_s, 1), usage=r.usage, cost_usd=r.cost_usd)
             if r.ok and r.text.strip():
                 path = self.store.run_dir(run_id) / "outputs" / f"{t.id}.md"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(r.text, encoding="utf-8")
-                for note in extract_memos(r.text):
-                    self.store.add_memo(note, "draft", run_id, t.id, worker.id)
+                known = {m["content"] for m in self.store.memos(run=run_id)}
+                for note in extract_memos(r.text):  # fallback channel; skip notes already written via MCP
+                    if note not in known:
+                        self.store.add_memo(note, "draft", run_id, t.id, worker.id)
+                        known.add(note)
                 self.store.update_task(run_id, t.id, status="done", output_path=str(path), error=None, finished_at=now())
                 self.notify(f"✔  {t.id} done ({worker.id}, {r.duration_s:.0f} s)")
                 return {"status": "done", "text": r.text, "path": path, "worker": worker.id}
@@ -225,13 +232,44 @@ class Orchestrator:
         self.notify(f"✖  {t.id} failed")
         return {"status": "failed", "error": last_error}
 
-    def _safe_run(self, worker: Worker, prompt: str, workdir: Path, schema: dict | None) -> RunResult:
+    def _memo_tools(self, worker: Worker) -> bool:
+        adapter = self.adapters.get(worker.adapter)
+        try:
+            if not (adapter and adapter.memo_tools()):
+                return False
+        except Exception:
+            return False
+        if self._memo_server_ok is None:  # checked once per orchestrator: a broken server must not fail silently
+            self._memo_server_ok, detail = self.memo_health_check()
+            if not self._memo_server_ok:
+                self.notify(f"   ⚠ Shared-memo tools disabled: {detail}. Agents use the '## MEMO' section instead.")
+        return self._memo_server_ok
+
+    @staticmethod
+    def memo_health_check() -> tuple[bool, str]:
+        from .mcp_server import health_check
+        return health_check()
+
+    def _memo_env(self, run_id: str, task_id: str, worker_id: str) -> dict[str, str]:
+        """Run context for the shared-memo MCP server the agent's CLI starts."""
+        return {
+            # absolute: the server starts in the agent's working directory, not ours
+            "AI_TEAM_HOME": str(self.store.root.resolve()),
+            "AI_TEAM_RUN_ID": run_id,
+            "AI_TEAM_TASK_ID": task_id,
+            "AI_TEAM_WORKER_ID": worker_id,
+            "AI_TEAM_SKILL_DIRS": os.pathsep.join(str(d.resolve()) for d in self.config.skill_dirs),
+        }
+
+    def _safe_run(self, worker: Worker, prompt: str, workdir: Path, schema: dict | None,
+                  memo_env: dict[str, str] | None = None) -> RunResult:
         """An unexpected adapter exception must not prevent falling back to the next worker."""
         try:
             adapter = self.adapters[worker.adapter]
         except KeyError:
             return RunResult(False, error=f"no adapter '{worker.adapter}' for {worker.id}")
         try:
-            return adapter.run(prompt, worker.model, workdir, True, schema, self.config.limits.task_timeout_s)
+            return adapter.run(prompt, worker.model, workdir, True, schema, self.config.limits.task_timeout_s,
+                               memo_env)
         except Exception as e:
             return RunResult(False, error=f"adapter error: {type(e).__name__}: {e}")

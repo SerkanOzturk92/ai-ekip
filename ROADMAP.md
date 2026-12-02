@@ -27,7 +27,7 @@ Open work is tracked in [GitHub issues](https://github.com/SerkanOzturk92/ai-tea
 
 - [ ] Resume an interrupted run (`ai-team resume <id>`) without re-running finished tasks (#1)
 - [ ] Live stream: record agents' intermediate steps (tool calls) from `stream-json` (#2)
-- [ ] Local MCP server for the shared memo, so agents can read and write it while they work (#3)
+- [x] Local MCP server for the shared memo, so agents can read and write it while they work (#3)
 - [ ] Codex adapter (once tested) and API-key adapters (Anthropic / Gemini API) (#4)
 - [ ] Time and spending budget per run, from the cost the CLI reports (#5)
 - [ ] Historical success rate per worker and capability in routing (#6)
@@ -57,4 +57,5 @@ Open work is tracked in [GitHub issues](https://github.com/SerkanOzturk92/ai-tea
 - For Antigravity, very long instructions are written to a temporary file the agent is asked to read (command-line limit). This path is unit-tested but has not been exercised in a real run yet.
 - Claude Code does not report remaining quota in headless mode, so it is "unknown".
 - A crashed run stays `running`; there is no automatic resume yet (Phase 1).
+- In Antigravity's headless mode a denied action (for example a file write in read-only mode) ends the agent's turn without output; ai-team reports it as a failed attempt and moves on to the next worker.
 - The Gemini CLI no longer works with a personal login; Gemini is used through Antigravity.

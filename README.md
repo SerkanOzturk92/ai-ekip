@@ -59,6 +59,7 @@ ai-team memo list                # draft notes written by agents
 ai-team memo approve 3 4         # promote notes to the permanent shared memory
 ai-team memo add "The project uses Godot 4.7"
 ai-team skills                   # shared skills
+ai-team mcp install              # once: let Antigravity agents use the shared-memo tools
 ```
 
 A run's outputs and report are stored under `~/.ai-team/runs/<id>/`. The
@@ -93,10 +94,28 @@ Unknown quota stays "unknown"; it is never estimated.
 
 ## Shared memo and skills
 
-- Agents write lasting findings in a `## MEMO` section at the end of their
-  output. These are stored as **drafts** and shown to later agents in the same
-  run, marked as unverified. They join the permanent shared memory only after
-  you approve them (`memo approve`).
+Agents share a memo **while they work** through a small local MCP server
+(`ai_team/mcp_server.py`, stdlib only) with four tools:
+
+| Tool | What it does |
+|---|---|
+| `memo_read(query?, limit?)` | approved facts plus this run's draft notes |
+| `memo_write(content)` | add one finding as a draft, visible to parallel agents at once |
+| `skill_list()` / `skill_get(name)` | the shared skills |
+
+- **Claude Code** gets the server per run (`--mcp-config`, `--strict-mcp-config`)
+  and only these tools are allowed besides `Read`, `Glob` and `Grep`.
+- **Antigravity** only supports a global MCP configuration, so the server is
+  registered once with `ai-team mcp install` (undo: `ai-team mcp uninstall`).
+  The run context (run, task, worker) reaches it through environment
+  variables, and each run allows the memo tools with session-only rules
+  (`--settings`); your own agy settings are not changed.
+- Agents without the tools (for example before `ai-team mcp install`) fall back
+  to a `## MEMO` section at the end of their output; notes already written
+  through the tools are not duplicated.
+- Every note is a **draft** tied to its run, task and worker, and is marked
+  unverified for other agents. It joins the permanent shared memory only after
+  you approve it (`memo approve`).
 - Skills are folders with an Agent Skills `SKILL.md`. By default
   `~/.claude/skills` and `~/.ai-team/skills` are read. The leader picks the
   relevant skills per task and their content is added to that agent's
@@ -105,8 +124,8 @@ Unknown quota stays "unknown"; it is never estimated.
 ## Safety (current version)
 
 - Agents run **read-only**. Claude gets only the `Read`, `Glob` and `Grep`
-  tools, and Antigravity runs in `plan` mode. They cannot change files or run
-  commands.
+  tools (plus the memo tools), and Antigravity runs in `plan` mode. They cannot
+  change files or run commands; their only write is a draft memo note.
 - The plan is shown to you and needs your approval before anything runs.
 - `Ctrl+C` kills every agent process and the run is recorded as `cancelled`.
 

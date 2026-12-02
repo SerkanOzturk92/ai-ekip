@@ -14,12 +14,13 @@ from ai_team.store import Store
 class FakeAdapter:
     """Mimics an adapter without calling a real CLI."""
 
-    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0):
+    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0, memo=False):
         self.name = name
         self.respond = respond or (lambda prompt, model, schema: RunResult(True, f"{name}:{model} output"))
         self._installed = installed
         self._quota = quota
         self.delay = delay
+        self.memo = memo
         self.calls: list[dict] = []
         self.concurrent = 0
         self.max_concurrent = 0
@@ -31,11 +32,15 @@ class FakeAdapter:
     def quota(self):
         return self._quota
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+    def memo_tools(self):
+        return self.memo
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
         with self._lock:
             self.concurrent += 1
             self.max_concurrent = max(self.max_concurrent, self.concurrent)
-            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only})
+            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only,
+                               "memo_env": memo_env})
         try:
             time.sleep(self.delay)
             return self.respond(prompt, model, schema)

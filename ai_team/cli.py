@@ -5,6 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import __version__
 from .adapters import AntigravityAdapter, default_adapters
 from .config import ConfigError, data_dir, load_config
 from .orchestrator import Orchestrator, TeamError
@@ -180,6 +181,7 @@ def cmd_skills(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-team", description="A multi-model agent team built from your own AI subscriptions. "
                                 "Run without a command for interactive mode.")
+    p.add_argument("--version", action="version", version=f"ai-team {__version__}")
     p.add_argument("--config", type=Path,
                    help="team TOML file (default: ./team.local.toml, ~/.ai-team/team.toml, built-in)")
     sub = p.add_subparsers(dest="command")  # no command = interactive mode

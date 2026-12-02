@@ -8,3 +8,6 @@ dist/
 # local run data and personal settings
 .data/
 team.local.toml
+
+# PyInstaller
+*.spec

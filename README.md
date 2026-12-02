@@ -38,6 +38,20 @@ provider's terms before automating its CLI.
 
 ## Install
 
+### Windows app (no Python needed)
+
+1. Download `ai-team-<version>-windows-x64.zip` from
+   [Releases](https://github.com/SerkanOzturk92/ai-team/releases) and unzip it.
+2. Run `powershell -ExecutionPolicy Bypass -File install.ps1` in that folder.
+
+This installs (or updates) ai-team in `%LOCALAPPDATA%\Programs\ai-team`, puts an
+**AI Team** shortcut with its icon on the desktop, adds the folder to your user
+PATH and registers the shared-memo server in Antigravity. Double-click the
+shortcut to start the interactive mode. `ai-team --version` shows the installed
+version.
+
+### From source
+
 ```bash
 git clone https://github.com/SerkanOzturk92/ai-team
 cd ai-team
@@ -56,13 +70,6 @@ much quota is left, then asks for a job, shows the plan for your approval, runs
 it and offers to open the report. Commands inside: `/memo`, `/approve 3 4`
 (or `/approve all`), `/reject`, `/history`, `/project PATH`, `/help`, `/quit`.
 `Ctrl+C` stops all running agents and returns to the prompt.
-
-On Windows, create a desktop shortcut with the ai-team icon (it opens in
-Windows Terminal when available):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1
-```
 
 ### Commands
 
@@ -155,7 +162,21 @@ roadmap; see [ROADMAP.md](ROADMAP.md).
 pytest
 ```
 
-The tests use fake adapters; they never call a real CLI.
+The tests use fake adapters; they never call a real CLI. CI runs them on
+Windows and Linux with Python 3.11 and 3.12.
+
+## Building and releasing
+
+```powershell
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1     # dist\ai-team\ + dist\ai-team-<version>-windows-x64.zip
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # install the fresh build locally
+```
+
+The version lives in one place, `ai_team/__init__.py`. To release, bump it,
+merge to `main` and push a matching tag (`git tag v0.2.0 && git push --tags`).
+The `release` workflow then tests, builds the zip and publishes a GitHub
+Release.
 
 ## Licence
 

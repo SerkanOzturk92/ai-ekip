@@ -142,6 +142,12 @@ def test_health_check_passes():
     assert health_check() == (True, "ok")
 
 
+def test_server_command_for_source_and_frozen_builds(monkeypatch):
+    from ai_team.mcp_server import server_command
+    assert server_command()[1:] == ["-P", "-m", "ai_team.mcp_server"]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Apps\ai-team\ai-team.exe")
+    assert server_command() == [r"C:\Apps\ai-team\ai-team.exe", "mcp", "serve"]
 def test_project_files_cannot_shadow_imports_of_the_server(tmp_path):
     """A malicious project must not run code when an agent's CLI starts the server in it."""
     import os

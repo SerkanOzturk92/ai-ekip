@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from . import __version__
 from .adapters import default_adapters
 from .config import data_dir, load_config
 from .orchestrator import Orchestrator, TeamError
@@ -61,7 +62,7 @@ class Session:
         router = Router(self.config, self.adapters)
         ready = [s for s in router.states.values() if s.available]
         self.say("━" * 60)
-        self.say("  🤝 ai-team — your AI subscriptions as one team")
+        self.say(f"  🤝 ai-team {__version__} — your AI subscriptions as one team")
         self.say("━" * 60)
         for s in router.states.values():
             quota = "" if s.quota_percent is None else f" · {s.quota_percent:.0f}% quota left"

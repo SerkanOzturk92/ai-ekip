@@ -23,14 +23,20 @@ def session(tmp_path, monkeypatch):
         return RunResult(True, "done\n\n## MEMO\n- a fact")
 
     adapters = {"x": FakeAdapter("x", respond), "y": FakeAdapter("y", respond)}
-    monkeypatch.setattr(interactive, "load_config", lambda: parse_config(CONFIG))
+    monkeypatch.setattr(interactive, "load_config", lambda path=None: parse_config(CONFIG))
     monkeypatch.setattr(interactive, "default_adapters", lambda: adapters)
     created = []
 
     def make(answers):
         out, opened = [], []
         it = iter(answers)
-        s = interactive.Session(ask=lambda prompt: next(it), say=out.append, open_file=opened.append)
+        def ask(prompt):
+            try:
+                return next(it)
+            except StopIteration:  # like a terminal whose input has closed
+                raise EOFError from None
+
+        s = interactive.Session(ask=ask, say=out.append, open_file=opened.append)
         created.append(s)
         return s, out, opened
 
@@ -72,3 +78,26 @@ def test_eof_ends_the_loop(session):
 
     s.ask = eof
     s.loop()  # returns instead of raising
+
+
+def test_eof_at_plan_approval_is_a_rejection(session):
+    s, out, opened = session(["job", ""])  # the approval prompt then hits end of input
+    s.loop()
+    runs = s.store.list_runs(1)
+    assert runs[0]["status"] == "rejected" and opened == []
+
+
+def test_config_flag_reaches_interactive_mode(monkeypatch, tmp_path):
+    import ai_team.cli as cli
+    seen = {}
+    monkeypatch.setattr(interactive, "main", lambda config_path=None: seen.setdefault("path", config_path) and 0)
+    cli.main(["--config", str(tmp_path / "team.toml")])
+    assert seen["path"] == tmp_path / "team.toml"
+
+
+def test_opener_per_platform(monkeypatch):
+    monkeypatch.delattr(interactive.os, "startfile", raising=False)
+    monkeypatch.setattr(interactive.shutil, "which", lambda tool: "/usr/bin/xdg-open" if tool == "xdg-open" else None)
+    assert interactive._opener() is not None
+    monkeypatch.setattr(interactive.shutil, "which", lambda tool: None)
+    assert interactive._opener() is None

@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command is None:
         from .interactive import main as interactive
-        return interactive()
+        return interactive(args.config)
     try:
         return int(args.func(args))
     except ConfigError as e:

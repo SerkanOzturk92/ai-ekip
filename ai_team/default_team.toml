@@ -1,0 +1,56 @@
+# ai-team default team configuration.
+# To customise it, copy this file to ./team.local.toml or ~/.ai-team/team.toml
+# (or pass --config). Strengths (0..1) are routing weights, not benchmark
+# results: tune them to your own experience.
+
+[leader]
+worker = "claude-opus"            # plans the work and synthesises the results
+fallbacks = ["agy-gemini-high", "claude-sonnet"]
+
+[limits]
+max_tasks = 8                     # most subtasks the leader may create
+max_parallel = 3                  # agents running at the same time
+task_timeout_s = 900              # upper bound for a single agent run
+min_quota_percent = 10            # subscriptions below this remaining quota are not selected
+max_attempts = 2                  # how many different workers a task is tried on
+
+[skills]
+dirs = ["~/.claude/skills", "~/.ai-team/skills"]
+
+# --- Workers: subscription (adapter) + model + strengths ---------------------
+# capabilities: code, architecture, analysis, research, writing, review, long_context
+
+[[worker]]
+id = "claude-opus"
+label = "Claude Opus (Claude subscription)"
+adapter = "claude"
+model = "opus"
+strengths = { code = 0.95, architecture = 0.95, analysis = 0.85, research = 0.7, writing = 0.85, review = 0.9, long_context = 0.8 }
+
+[[worker]]
+id = "claude-sonnet"
+label = "Claude Sonnet (Claude subscription)"
+adapter = "claude"
+model = "sonnet"
+strengths = { code = 0.85, architecture = 0.75, analysis = 0.75, research = 0.65, writing = 0.8, review = 0.8, long_context = 0.75 }
+
+[[worker]]
+id = "agy-gemini-high"
+label = "Gemini 4 Neon High (Antigravity subscription)"
+adapter = "agy"
+model = "gemini-4-neon-high"
+strengths = { code = 0.8, architecture = 0.8, analysis = 0.9, research = 0.9, writing = 0.8, review = 0.8, long_context = 0.95 }
+
+[[worker]]
+id = "agy-claude-sonnet"
+label = "Claude Sonnet (via Antigravity quota)"
+adapter = "agy"
+model = "claude-sonnet-5-5-medium"
+strengths = { code = 0.83, architecture = 0.73, analysis = 0.73, research = 0.6, writing = 0.78, review = 0.78, long_context = 0.7 }
+
+[[worker]]
+id = "codex"
+label = "Codex (ChatGPT subscription)"
+adapter = "codex"
+model = ""                        # empty = the CLI's default model (adapter not tested yet)
+strengths = { code = 0.9, architecture = 0.8, analysis = 0.8, research = 0.6, writing = 0.7, review = 0.85, long_context = 0.7 }

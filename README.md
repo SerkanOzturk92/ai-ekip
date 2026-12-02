@@ -1,120 +1,126 @@
-# ai-ekip
+# ai-team
 
-Kendi AI aboneliklerinle çok modelli bir ajan ekibi kuran yerel orkestratör.
+A local orchestrator that turns the AI subscriptions you already have into one
+multi-model agent team.
 
-İşi sen verirsin. **Lider ajan** işi alt görevlere böler ve her alt görev için en
-uygun modeli seçer. Örneğin analizi Gemini yapar, kodu Claude Opus yazar. Seçilen
-aboneliğin resmi CLI'ı arka planda kendiliğinden başlatılır. Bağımsız görevler
-paralel çalışır. Ajanlar ortak memo ve ortak skilleri kullanır. Sonunda lider
-çıktıları birleştirip tek bir rapor yazar.
+You give it a job. A **leader agent** splits the job into subtasks and picks the
+best model for each one: say, Gemini does the analysis while Claude Opus writes
+the code. ai-team then starts the official CLI of the chosen subscription in the
+background. Independent tasks run in parallel, agents share a common memo and
+common skills, and the leader merges everything into a single report.
 
 ```
-Sen: "Bu projeyi incele, sorunları bul, öncelik listesi çıkar"
+You: "Review this project, find the problems, give me a prioritised list"
   │
   ▼
-Lider (Claude Opus) → plan + model seçimi → sen onaylarsın
+Leader (Claude Opus) → plan + model choice per task → you approve
   │
-  ├─ analiz   → Gemini 4 (Antigravity)   ┐ paralel
-  ├─ hatalar  → Claude Opus (Claude Code) ┘
-  └─ öncelik  → Claude Sonnet  (ikisine bağımlı)
+  ├─ analysis  → Gemini 4 (Antigravity)   ┐ parallel
+  ├─ bugs      → Claude Opus (Claude Code) ┘
+  └─ priority  → Claude Sonnet  (waits for both)
   │
   ▼
-Lider birleştirir → rapor.md
+Leader synthesises → report.md
 ```
 
-## Nasıl bağlanır? Resmi CLI'larla
+## How subscriptions are connected: official CLIs only
 
-| Abonelik | CLI | Durum |
+| Subscription | CLI | Status |
 |---|---|---|
-| Claude Pro/Max | `claude` (Claude Code) | ✅ çalışıyor |
-| Google AI / Antigravity | `agy` (Antigravity CLI): Gemini 4 ve Antigravity kotasındaki Claude modelleri | ✅ çalışıyor, kalan kota da okunuyor |
-| ChatGPT | `codex` | ⏳ adaptör yazıldı, CLI kurulu olmadığı için test edilmedi |
-| Gemini CLI (`gemini`) | — | ❌ kişisel Google girişi artık desteklenmiyor, Antigravity kullanılıyor |
+| Claude Pro/Max | `claude` (Claude Code) | ✅ works |
+| Google AI / Antigravity | `agy` (Antigravity CLI): Gemini 4 plus the Claude models on the Antigravity quota | ✅ works, remaining quota is read |
+| ChatGPT | `codex` | ⏳ adapter stub, not tested yet |
+| Gemini CLI (`gemini`) | — | ❌ personal Google login is no longer supported; Gemini is used through Antigravity |
 
-Uygulama hiçbir oturum bilgisine (cookie, token) dokunmaz. Her CLI'a **bir kez**
-kendin giriş yaparsın, gerisini araç yapar.
+ai-team never touches session data (cookies, tokens). You log in to each CLI
+**once** yourself; ai-team only starts the CLI as a subprocess. Check each
+provider's terms before automating its CLI.
 
-## Kurulum
+## Install
 
 ```bash
-git clone https://github.com/SerkanOzturk92/ai-ekip
-cd ai-ekip
+git clone https://github.com/SerkanOzturk92/ai-team
+cd ai-team
 pip install -e ".[dev]"
-ai-ekip doktor --test      # hangi abonelikler bağlı, giriş tamam mı, kota ne durumda
+ai-team doctor --check     # which subscriptions are connected, logins, quotas
 ```
 
-## Kullanım
+Python 3.11+. No runtime dependencies.
+
+## Usage
 
 ```bash
-ai-ekip calistir "Bu projeyi incele ve iyileştirme raporu hazırla" --proje F:\\projem
-ai-ekip calistir "..." --sadece-plan    # sadece planı ve model seçimlerini göster
-ai-ekip calistir "..." --evet           # planı sormadan başlat
-ai-ekip gecmis                          # geçmiş çalışmalar
-ai-ekip gecmis <id> --olaylar           # hangi görev hangi modelde, neden, kaç sn
-ai-ekip memo liste                      # ajanların yazdığı taslak notlar
-ai-ekip memo onayla 3 4                 # notları kalıcı ortak hafızaya al
-ai-ekip memo ekle "Proje Godot 4.7 kullanıyor"
-ai-ekip skiller                         # ortak skiller
+ai-team run "Review this project and write an improvement report" --project ./my-project
+ai-team run "..." --plan-only    # only show the plan and the model choices
+ai-team run "..." --yes          # start without asking for plan approval
+ai-team history                  # past runs
+ai-team history <id> --events    # which task ran on which model, why, how long
+ai-team memo list                # draft notes written by agents
+ai-team memo approve 3 4         # promote notes to the permanent shared memory
+ai-team memo add "The project uses Godot 4.7"
+ai-team skills                   # shared skills
 ```
 
-Çalışmanın plan, çıktılar ve rapor dosyaları `~/.ai-ekip/calismalar/<id>/`
-altında tutulur. Veritabanı `~/.ai-ekip/ekip.db` dosyasıdır (SQLite, WAL).
-Veri klasörünü `AI_EKIP_HOME` ortam değişkeniyle değiştirebilirsin.
+A run's outputs and report are stored under `~/.ai-team/runs/<id>/`. The
+database is `~/.ai-team/team.db` (SQLite, WAL). Set `AI_TEAM_HOME` to use
+another folder. Agents answer in the language of your request.
 
-## Ekibi ayarlamak
+## Configuring the team
 
-`ai_ekip/varsayilan_ekip.toml` dosyasını `ekip.local.toml` (çalıştığın klasörde)
-ya da `~/.ai-ekip/ekip.toml` olarak kopyalayıp düzenle:
+Copy `ai_team/default_team.toml` to `./team.local.toml` or
+`~/.ai-team/team.toml` and edit it:
 
-- **İşçi** = abonelik (adaptör) + model + güçlü yanlar (`kod`, `mimari`, `analiz`,
-  `arastirma`, `yazim`, `inceleme`, `uzun_baglam`; 0..1 arası ağırlık).
-- **Lider** ve yedekleri: planlama ve birleştirme için kullanılır.
-- **Sınırlar**: en fazla görev sayısı, paralel ajan sayısı, zaman aşımı, en düşük
-  kota yüzdesi, görev başına deneme sayısı.
+- **Worker** = subscription (adapter) + model + strengths (`code`,
+  `architecture`, `analysis`, `research`, `writing`, `review`, `long_context`;
+  weights between 0 and 1).
+- **Leader** and its fallbacks: used for planning and synthesis.
+- **Limits**: maximum tasks, parallel agents, timeout, minimum remaining quota,
+  attempts per task.
 
-## Model seçimi nasıl yapılıyor?
+## How the model is chosen
 
-1. Lider her görev için bir yetenek ve bir işçi önerir, nedenini de yazar.
-2. Yönlendirici önerinin uygulanıp uygulanamayacağını kontrol eder: CLI kurulu
-   mu, adaptör destekleniyor mu, kota yeterli mi. Uygun değilse o yetenekte en
-   yüksek puanlı işçiyi seçer.
-3. Bir ajan hata verirse görev sıradaki işçiye geçer. Limiti dolan işçi o
-   çalışma boyunca seçimden çıkarılır.
-4. Her seçim ve nedeni olay kaydına yazılır (`ai-ekip gecmis <id> --olaylar`).
+1. For each task the leader proposes a capability and a worker, with a
+   rationale.
+2. The router checks the proposal: is the CLI installed, is the adapter
+   supported, is there enough quota? If not, the worker with the highest score
+   for that capability is used instead.
+3. When an agent fails, the task moves to the next worker. A rate-limited
+   worker is excluded for the rest of the run.
+4. Every choice and its reason is recorded (`ai-team history <id> --events`).
 
-Kota bilgisi sadece CLI gerçekten bildiriyorsa kullanılır (şu an `agy usage`).
-Bilinmeyen kota "bilinmiyor" olarak kalır, asla tahmin edilmez.
+Quota is only used when a CLI actually reports it (currently `agy usage`).
+Unknown quota stays "unknown"; it is never estimated.
 
-## Ortak hafıza ve skiller
+## Shared memo and skills
 
-- Ajanlar kalıcı bulgularını çıktılarının sonundaki `## MEMO` bölümüne yazar.
-  Bunlar **taslak** olarak kaydedilir ve aynı çalışmadaki sonraki ajanlara
-  "doğrulanmamış" etiketiyle gösterilir. Kalıcı ortak hafızaya ancak sen
-  onaylayınca (`memo onayla`) geçer.
-- Skiller Agent Skills formatındaki `SKILL.md` klasörleridir. Varsayılan olarak
-  `~/.claude/skills` ve `~/.ai-ekip/skills` okunur. Lider göreve uygun skilleri
-  seçer, skill içeriği o ajanın talimatına eklenir. Bu yüzden skill hangi
-  modelde çalışırsa çalışsın aynı şekilde kullanılır.
+- Agents write lasting findings in a `## MEMO` section at the end of their
+  output. These are stored as **drafts** and shown to later agents in the same
+  run, marked as unverified. They join the permanent shared memory only after
+  you approve them (`memo approve`).
+- Skills are folders with an Agent Skills `SKILL.md`. By default
+  `~/.claude/skills` and `~/.ai-team/skills` are read. The leader picks the
+  relevant skills per task and their content is added to that agent's
+  instructions, so a skill works the same on every model.
 
-## Güvenlik (şu anki sürüm)
+## Safety (current version)
 
-- Ajanlar **salt okunur** çalışır. Claude'da sadece `Read`, `Glob` ve `Grep`
-  araçları açıktır, Antigravity `plan` modunda çalışır. Dosya değiştiremez,
-  komut çalıştıramazlar.
-- Plan çalışmadan önce sana gösterilir ve onayın istenir.
-- `Ctrl+C` tüm ajanları durdurur ve çalışma `iptal` olarak kaydedilir.
+- Agents run **read-only**. Claude gets only the `Read`, `Glob` and `Grep`
+  tools, and Antigravity runs in `plan` mode. They cannot change files or run
+  commands.
+- The plan is shown to you and needs your approval before anything runs.
+- `Ctrl+C` kills every agent process and the run is recorded as `cancelled`.
 
-Yazma yetkisi (git worktree izolasyonu ve işlem bazlı onay ile) yol
-haritasındadır, bkz. [PLAN.md](PLAN.md).
+Write access (with git worktree isolation and per-operation approval) is on the
+roadmap; see [ROADMAP.md](ROADMAP.md).
 
-## Testler
+## Tests
 
 ```bash
 pytest
 ```
 
-Testler gerçek CLI çağırmaz, sahte adaptörlerle çalışır.
+The tests use fake adapters; they never call a real CLI.
 
-## Lisans
+## Licence
 
 MIT

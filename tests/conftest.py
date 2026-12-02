@@ -6,62 +6,62 @@ from pathlib import Path
 
 import pytest
 
-from ai_ekip.adaptorler import CalismaSonucu, Durum
-from ai_ekip.ayar import ayar_coz
-from ai_ekip.hafiza import Hafiza
+from ai_team.adapters import RunResult, Status
+from ai_team.config import parse_config
+from ai_team.store import Store
 
 
-class SahteAdaptor:
-    """Gerçek CLI çağırmadan davranışı taklit eder."""
+class FakeAdapter:
+    """Mimics an adapter without calling a real CLI."""
 
-    def __init__(self, ad: str, cevaplar=None, kurulu=True, kota=None, gecikme=0.0):
-        self.ad = ad
-        self.cevaplar = cevaplar or (lambda prompt, model, sema: CalismaSonucu(True, f"{ad}:{model} çıktı"))
-        self._kurulu = kurulu
-        self._kota = kota
-        self.gecikme = gecikme
-        self.cagrilar: list[dict] = []
-        self.ayni_anda = 0
-        self.max_ayni_anda = 0
-        self._kilit = threading.Lock()
+    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0):
+        self.name = name
+        self.respond = respond or (lambda prompt, model, schema: RunResult(True, f"{name}:{model} output"))
+        self._installed = installed
+        self._quota = quota
+        self.delay = delay
+        self.calls: list[dict] = []
+        self.concurrent = 0
+        self.max_concurrent = 0
+        self._lock = threading.Lock()
 
-    def durum(self, test_et=False):
-        return Durum(self._kurulu, None, "sahte")
+    def status(self, check_login=False):
+        return Status(self._installed, None, "fake")
 
-    def kota(self):
-        return self._kota
+    def quota(self):
+        return self._quota
 
-    def calistir(self, prompt, model, calisma_klasoru, salt_okunur=True, sema=None, zaman_asimi_sn=900):
-        with self._kilit:
-            self.ayni_anda += 1
-            self.max_ayni_anda = max(self.max_ayni_anda, self.ayni_anda)
-            self.cagrilar.append({"prompt": prompt, "model": model, "sema": sema, "salt_okunur": salt_okunur})
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+        with self._lock:
+            self.concurrent += 1
+            self.max_concurrent = max(self.max_concurrent, self.concurrent)
+            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only})
         try:
-            time.sleep(self.gecikme)
-            return self.cevaplar(prompt, model, sema)
+            time.sleep(self.delay)
+            return self.respond(prompt, model, schema)
         finally:
-            with self._kilit:
-                self.ayni_anda -= 1
+            with self._lock:
+                self.concurrent -= 1
 
 
-AYAR = {
-    "lider": {"isci": "lider", "yedek": ["b"]},
-    "sinirlar": {"max_gorev": 5, "max_paralel": 3, "max_deneme": 2, "min_kota_yuzde": 10},
-    "isci": [
-        {"id": "lider", "adaptor": "x", "model": "L", "guc": {"mimari": 0.9, "kod": 0.6}},
-        {"id": "a", "adaptor": "x", "model": "A", "guc": {"kod": 0.95, "analiz": 0.5}},
-        {"id": "b", "adaptor": "y", "model": "B", "guc": {"kod": 0.7, "analiz": 0.9}},
+CONFIG = {
+    "leader": {"worker": "lead", "fallbacks": ["b"]},
+    "limits": {"max_tasks": 5, "max_parallel": 3, "max_attempts": 2, "min_quota_percent": 10},
+    "worker": [
+        {"id": "lead", "adapter": "x", "model": "L", "strengths": {"architecture": 0.9, "code": 0.6}},
+        {"id": "a", "adapter": "x", "model": "A", "strengths": {"code": 0.95, "analysis": 0.5}},
+        {"id": "b", "adapter": "y", "model": "B", "strengths": {"code": 0.7, "analysis": 0.9}},
     ],
 }
 
 
 @pytest.fixture
-def ayar():
-    return ayar_coz(AYAR)
+def config():
+    return parse_config(CONFIG)
 
 
 @pytest.fixture
-def hafiza(tmp_path: Path):
-    h = Hafiza(tmp_path / "veri")
-    yield h
-    h.kapat()
+def store(tmp_path: Path):
+    s = Store(tmp_path / "data")
+    yield s
+    s.close()

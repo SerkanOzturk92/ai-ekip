@@ -5,6 +5,6 @@ __pycache__/
 build/
 dist/
 .venv/
-# yerel çalışma verisi ve kişisel ayarlar
-.veri/
-ekip.local.toml
+# local run data and personal settings
+.data/
+team.local.toml

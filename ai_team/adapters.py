@@ -55,6 +55,9 @@ class Status:
 
 class Adapter(Protocol):
     name: str
+    # True only when the CLI confines file edits to its working directory, so a
+    # writing agent stays inside its isolated worktree
+    can_write: bool
 
     def status(self, check_login: bool = False) -> Status: ...
 
@@ -153,6 +156,9 @@ class ClaudeAdapter:
     """Claude Code CLI (`claude -p`). The prompt is sent on stdin."""
 
     name = "claude"
+    # --tools without Bash + acceptEdits: edits are auto-accepted only inside the
+    # working directory; anything else would need a prompt, which headless mode denies
+    can_write = True
 
     def __init__(self, runner: Runner = _run, binary: str | None = None):
         self._runner = runner
@@ -180,6 +186,8 @@ class ClaudeAdapter:
             cmd += ["--model", model]
         if read_only:
             cmd += ["--tools", "Read,Glob,Grep"]
+        else:  # file edits inside the working directory; still no shell commands
+            cmd += ["--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"]
         if schema is not None:
             cmd += ["--json-schema", json.dumps(schema, ensure_ascii=False)]
         if memo_env is not None:
@@ -217,6 +225,9 @@ class AntigravityAdapter:
     """Antigravity CLI (`agy -p`): Gemini and the other models on the Antigravity quota."""
 
     name = "agy"
+    # agy's accept-edits mode also wrote outside its workspace in a test, so agy
+    # agents stay read-only (plan mode)
+    can_write = False
 
     def __init__(self, runner: Runner = _run, binary: str | None = None):
         self._runner = runner
@@ -274,6 +285,8 @@ class AntigravityAdapter:
     def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
         if not self._binary:
             return RunResult(False, error="agy is not installed")
+        if not read_only:
+            return RunResult(False, error="agy agents are read-only in ai-team (edits are not confined to a folder)")
         if schema is not None:
             prompt += (
                 "\n\nAnswer ONLY with a single JSON object matching this JSON schema, with no other text:\n"
@@ -296,7 +309,7 @@ class AntigravityAdapter:
                 "Read the whole file first, then carry out the task it describes completely."
             )
         cmd = [self._binary, "--output-format", "json", "--print-timeout", f"{timeout_s}s",
-               "--mode", "plan" if read_only else "accept-edits", *extra_dirs]
+               "--mode", "plan", *extra_dirs]
         if memo_env is not None:
             # session-only allow rules: headless agy auto-denies MCP tools otherwise.
             # The run context reaches the globally registered server through the environment.
@@ -361,6 +374,7 @@ class CodexAdapter:
 
     name = "codex"
     supported = False
+    can_write = False
 
     def __init__(self, binary: str | None = None):
         self._binary = binary or shutil.which("codex")

@@ -24,6 +24,7 @@ PLAN_SCHEMA: dict = {
                     "depends_on": {"type": "array", "items": {"type": "string"}},
                     "skills": {"type": "array", "items": {"type": "string"}},
                     "instructions": {"type": "string"},
+                    "writes": {"type": "boolean"},
                 },
                 "required": ["id", "title", "role", "capability", "worker", "depends_on", "instructions"],
             },
@@ -48,6 +49,7 @@ class Task:
     depends_on: list[str] = field(default_factory=list)
     skills: list[str] = field(default_factory=list)
     rationale: str = ""
+    writes: bool = False  # changes code in an isolated git worktree
 
 
 @dataclass
@@ -101,6 +103,7 @@ def parse_plan(raw: dict, max_tasks: int) -> Plan:
                 depends_on=_str_list(t.get("depends_on"), "depends_on", tid),
                 skills=_str_list(t.get("skills"), "skills", tid),
                 rationale=str(t.get("rationale", "")).strip(),
+                writes=t.get("writes") is True,
             )
         except KeyError as e:
             raise PlanError(f"A task is missing a field: {e}") from None
@@ -134,3 +137,8 @@ def validate_plan(plan: Plan, max_tasks: int) -> None:
         if missing:
             raise PlanError(f"{t.id}: unknown dependency {missing}")
     plan.layers()  # cycle check
+    writers = {t.id for t in plan.tasks if t.writes}
+    for t in plan.tasks:
+        if t.writes and len([d for d in t.depends_on if d in writers]) > 1:
+            # a writing task continues from the code of one earlier writing task
+            raise PlanError(f"{t.id}: a writing task may depend on at most one other writing task")

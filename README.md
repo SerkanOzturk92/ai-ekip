@@ -68,7 +68,8 @@ Python 3.11+. No runtime dependencies.
 Run `ai-team` without a command. It shows which subscriptions are ready and how
 much quota is left, then asks for a job, shows the plan for your approval, runs
 it and offers to open the report. Commands inside: `/memo`, `/approve 3 4`
-(or `/approve all`), `/reject`, `/history`, `/project PATH`, `/help`, `/quit`.
+(or `/approve all`), `/reject`, `/history`, `/project PATH`, `/write on|off`,
+`/changes`, `/diff ID`, `/apply ID`, `/discard ID`, `/help`, `/quit`.
 While agents work, a status line appears every 20 seconds and each note an
 agent writes to the shared memo is shown as it arrives. `Ctrl+C` stops all running agents and returns to the prompt.
 
@@ -78,6 +79,11 @@ agent writes to the shared memo is shown as it arrives. `Ctrl+C` stops all runni
 ai-team run "Review this project and write an improvement report" --project ./my-project
 ai-team run "..." --plan-only    # only show the plan and the model choices
 ai-team run "..." --yes          # start without asking for plan approval
+ai-team run "Add input validation" --project ./my-repo --write   # allow code changes (see below)
+ai-team changes                  # code changes waiting for your decision
+ai-team changes show 7           # the diff
+ai-team changes apply 7          # apply it to the project (not committed)
+ai-team changes reject 7
 ai-team history                  # past runs
 ai-team status                   # live status of the latest run (from another terminal)
 ai-team history <id> --events    # which task ran on which model, why, how long
@@ -147,16 +153,41 @@ Agents share a memo **while they work** through a small local MCP server
   relevant skills per task and their content is added to that agent's
   instructions, so a skill works the same on every model.
 
+## Code changes (opt-in)
+
+By default every agent is read-only. With `--write` (or `/write on` in the
+interactive mode) and a project folder that is the root of a git repository,
+the leader may mark tasks as **writing** tasks (✏ in the plan):
+
+1. A writing task runs in its own **git worktree**: an isolated checkout of the
+   project's last commit on a temporary `ai-team/<run>/<task>` branch, under
+   `~/.ai-team/runs/<id>/worktrees/`. Your project folder is not touched.
+2. The agent can edit and create files there, but **cannot run commands**
+   (no shell, no builds, no tests).
+3. A task that depends on a writing task (for example a review) works on that
+   task's code and gets its diff. A writing task may continue from one earlier
+   writing task; the result is one combined change.
+4. When the run ends, each change is saved as a patch with its SHA-256 and
+   shown to you. Nothing reaches the project until you apply it. Applying
+   checks that the patch still has the recorded hash and still applies cleanly,
+   then changes the working tree **without committing**: review with `git diff`
+   and commit yourself. The worktrees and branches are removed after the run.
+
+Only workers whose CLI keeps file edits inside the working directory can write.
+Today that is Claude Code (`Read`, `Glob`, `Grep`, `Edit`, `Write` with
+`acceptEdits`; no `Bash`). In a test, Antigravity's `accept-edits` mode also
+wrote outside its workspace, so Antigravity agents stay read-only (`plan`
+mode) and the router never gives them a writing task. Repository hooks never
+run during ai-team's own git operations.
+
 ## Safety (current version)
 
-- Agents run **read-only**. Claude gets only the `Read`, `Glob` and `Grep`
-  tools (plus the memo tools), and Antigravity runs in `plan` mode. They cannot
-  change files or run commands; their only write is a draft memo note.
+- Without `--write`, agents run **read-only**: Claude gets only `Read`, `Glob`
+  and `Grep` (plus the memo tools), Antigravity runs in `plan` mode.
+- With `--write`, edits stay in isolated worktrees until you apply a patch
+  (see above). No agent can run commands.
 - The plan is shown to you and needs your approval before anything runs.
 - `Ctrl+C` kills every agent process and the run is recorded as `cancelled`.
-
-Write access (with git worktree isolation and per-operation approval) is on the
-roadmap; see [ROADMAP.md](ROADMAP.md).
 
 ## Tests
 

@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS memos (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memos_status ON memos(status);
+CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    worker TEXT,
+    project TEXT NOT NULL,
+    patch_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    stat TEXT NOT NULL,
+    files TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('proposed', 'applied', 'rejected')),
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
 """
 
 
@@ -170,6 +184,36 @@ class Store:
             sql += " AND source_run=?"
             args.append(run)
         return self._read(sql + " ORDER BY id", tuple(args))
+
+
+    # --- code changes (patches proposed by writing agents) ---------------------
+    def add_change(self, run_id: str, task_id: str, worker: str | None, project: str, patch_path: str,
+                   sha256: str, stat: str, files: list[str]) -> int:
+        c = self._write(
+            "INSERT INTO changes (run_id, task_id, worker, project, patch_path, sha256, stat, files, status,"
+            " created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (run_id, task_id, worker, project, patch_path, sha256, stat, json.dumps(files), "proposed", now()),
+        )
+        return int(c.lastrowid)
+
+    def get_change(self, change_id: int) -> sqlite3.Row | None:
+        r = self._read("SELECT * FROM changes WHERE id=?", (change_id,))
+        return r[0] if r else None
+
+    def changes(self, status: str | None = None, run: str | None = None) -> list[sqlite3.Row]:
+        sql, args = "SELECT * FROM changes WHERE 1=1", []
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        if run:
+            sql += " AND run_id=?"
+            args.append(run)
+        return self._read(sql + " ORDER BY id", tuple(args))
+
+    def set_change_status(self, change_id: int, status: str) -> bool:
+        """Only a proposed change can be decided, and only once."""
+        return self._write("UPDATE changes SET status=?, decided_at=? WHERE id=? AND status='proposed'",
+                           (status, now(), change_id)).rowcount == 1
 
 
 _MEMO_SECTION = re.compile(r"^#{1,3}\s*MEMO\s*$(.*?)(?=^#{1,3}\s|\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE)

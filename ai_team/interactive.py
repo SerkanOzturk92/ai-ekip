@@ -19,6 +19,7 @@ from .orchestrator import Orchestrator, TeamError
 from .plan import Plan
 from .router import Router
 from .store import Store
+from . import workspace
 
 HELP = """Commands:
   /memo            list draft notes waiting for approval
@@ -26,6 +27,11 @@ HELP = """Commands:
   /reject 5        reject notes
   /history         recent runs
   /project PATH    set the project folder the agents may read (/project - to clear)
+  /write on|off    allow code changes (needs a git repository as the project); off by default
+  /changes         code changes waiting for your decision
+  /diff 7          show a change's diff
+  /apply 7         apply a change to the project (not committed)
+  /discard 7       reject a change
   /help            this help
   /quit            exit
 Anything else is a job for the team."""
@@ -57,6 +63,7 @@ class Session:
         self.adapters = default_adapters()
         self.store = Store(data_dir())
         self.project: str | None = None
+        self.write = False
 
     def banner(self) -> None:
         router = Router(self.config, self.adapters)
@@ -79,7 +86,8 @@ class Session:
         self.banner()
         while True:
             try:
-                where = f" [{Path(self.project).name}]" if self.project else ""
+                where = f" [{Path(self.project).name}{' ✏' if self.write else ''}]" if self.project else (
+                    " [✏]" if self.write else "")
                 line = self.ask(f"\nai-team{where}> ").strip()
             except (EOFError, KeyboardInterrupt):
                 self.say("")
@@ -121,6 +129,32 @@ class Session:
                     return None
             done = sum(self.store.set_memo_status(i, status) for i in ids)
             self.say(f"{done} note(s) {status}.")
+        elif cmd == "/write":
+            value = rest.strip().lower()
+            if value in ("on", "1", "yes", "açık", "acik"):
+                self.write = True
+                self.say("Code changes allowed. Writing agents work in an isolated git worktree; nothing reaches "
+                         "the project until you /apply it.")
+                if self.project and not workspace.is_git_repo(self.project):
+                    self.say(f"   ⚠ {self.project} is not the root of a git repository: this project stays read-only.")
+            elif value in ("off", "0", "no", "kapalı", "kapali"):
+                self.write = False
+                self.say("Agents are read-only.")
+            else:
+                self.say(f"Code changes are {'on' if self.write else 'off'}. Usage: /write on | /write off")
+        elif cmd == "/changes":
+            rows = self.store.changes("proposed")
+            if not rows:
+                self.say("No code changes waiting.")
+            for c in rows:
+                self.say(workspace.describe_change(c))
+        elif cmd in ("/diff", "/apply", "/discard"):
+            try:
+                cid = int(rest.strip().lstrip("#"))
+            except ValueError:
+                self.say(f"Usage: {cmd} 7")
+                return None
+            self.change_action(cmd, cid)
         elif cmd == "/history":
             for r in self.store.list_runs(10):
                 self.say(f"{r['id']}  {r['status']:10} {r['request'][:60]}")
@@ -146,7 +180,11 @@ class Session:
                     self.say(f"Folder not found: {answer}")
                     return
                 self.project = str(Path(answer).resolve())
-        orch = Orchestrator(self.config, self.adapters, self.store)
+        writes = self.write and bool(self.project) and workspace.is_git_repo(self.project)
+        if self.write and not writes:
+            self.say("   ⚠ Code changes need a project folder that is the root of a git repository; "
+                     "this job runs read-only.")
+        orch = Orchestrator(self.config, self.adapters, self.store, allow_writes=writes)
 
         def approve(plan: Plan) -> bool:
             from .cli import format_plan
@@ -172,11 +210,44 @@ class Session:
         drafts = self.store.memos("draft", run=summary.run_id)
         if drafts:
             self.say(f"📝 {len(drafts)} new draft note(s): /memo, then /approve")
+        for cid in summary.changes:
+            self.review_change(cid)
         if summary.report_path:
             self.say(f"Report: {summary.report_path}")
             if self.open_file is not None and self.ask("Open the report? [Y/n] ").strip().lower() not in (
                     "n", "no", "h", "hayir", "hayır"):
                 self.open_file(summary.report_path)
+
+
+    def review_change(self, cid: int) -> None:
+        """Ask about one proposed change: apply, show the diff, or keep it for later."""
+        c = self.store.get_change(cid)
+        self.say("\n✏ Proposed code change:\n  " + workspace.describe_change(c))
+        while True:
+            answer = self.ask("Apply it to the project? [y = apply / d = show diff / n = not now] ").strip().lower()
+            if answer in ("d", "diff"):
+                self.change_action("/diff", cid)
+                continue
+            if answer in ("y", "yes", "e", "evet"):
+                self.change_action("/apply", cid)
+            else:
+                self.say(f"Kept for later: /apply {cid} or /discard {cid}")
+            return
+
+    def change_action(self, cmd: str, cid: int) -> None:
+        c = self.store.get_change(cid)
+        if c is None:
+            self.say(f"Change #{cid} not found.")
+        elif cmd == "/diff":
+            self.say(Path(c["patch_path"]).read_text(encoding="utf-8", errors="replace"))
+        elif cmd == "/discard":
+            ok = workspace.reject_change(self.store, cid)
+            self.say(f"Change #{cid} rejected." if ok else f"Change #{cid} is already {c['status']}.")
+        else:
+            try:
+                self.say("✔ " + workspace.apply_change(self.store, cid))
+            except workspace.WorkspaceError as e:
+                self.say(f"✖ {e}")
 
 
 def main(config_path: Path | None = None) -> int:

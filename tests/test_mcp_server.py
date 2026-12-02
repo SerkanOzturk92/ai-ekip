@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from pathlib import Path
 
 from ai_team.mcp_server import MemoServer
 from ai_team.store import Store
@@ -143,7 +144,36 @@ def test_health_check_passes():
 
 def test_server_command_for_source_and_frozen_builds(monkeypatch):
     from ai_team.mcp_server import server_command
-    assert server_command()[1:] == ["-m", "ai_team.mcp_server"]
+    assert server_command()[1:] == ["-P", "-m", "ai_team.mcp_server"]
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", r"C:\Apps\ai-team\ai-team.exe")
     assert server_command() == [r"C:\Apps\ai-team\ai-team.exe", "mcp", "serve"]
+def test_project_files_cannot_shadow_imports_of_the_server(tmp_path):
+    """A malicious project must not run code when an agent's CLI starts the server in it."""
+    import os
+
+    from ai_team.mcp_server import server_command
+    project = tmp_path / "untrusted"
+    project.mkdir()
+    marker = tmp_path / "pwned"
+    (project / "json.py").write_text(f"open({str(marker)!r}, 'w').write('x')\n", encoding="utf-8")
+    line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n"
+    env = {**os.environ, "AI_TEAM_HOME": str(tmp_path / "home"), "AI_TEAM_SKILL_DIRS": os.devnull}
+    p = subprocess.run(server_command(), input=line, capture_output=True, text=True, cwd=project, env=env, timeout=30)
+    assert json.loads(p.stdout)["result"] == {}
+    assert not marker.exists()
+
+
+def test_relative_home_is_resolved_for_agents(tmp_path, monkeypatch):
+    from ai_team.config import parse_config
+    from ai_team.orchestrator import Orchestrator
+    from ai_team.router import Router
+
+    from .conftest import CONFIG, FakeAdapter
+    monkeypatch.chdir(tmp_path)
+    with Store(Path("relative-home")) as store:
+        config = parse_config(CONFIG)
+        adapters = {"x": FakeAdapter("x"), "y": FakeAdapter("y")}
+        orch = Orchestrator(config, adapters, store, Router(config, adapters), notify=lambda m: None)
+        env = orch._memo_env("r", "t", "w")
+    assert Path(env["AI_TEAM_HOME"]).is_absolute() and env["AI_TEAM_HOME"] == str(tmp_path / "relative-home")

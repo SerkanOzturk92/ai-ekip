@@ -6,6 +6,8 @@ approval, opens the report and waits for the next job.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
@@ -34,18 +36,24 @@ def _clean_path(text: str) -> str:
     return text.strip().strip('"').strip("'").strip()
 
 
-def _open(path: Path) -> None:
+def _opener() -> Callable[[Path], None] | None:
+    """The platform's file opener, or None when there is none (e.g. a server without a desktop)."""
     if hasattr(os, "startfile"):
-        os.startfile(path)  # type: ignore[attr-defined]
+        return os.startfile  # type: ignore[attr-defined]
+    for tool in ("open", "xdg-open"):  # macOS, desktop Linux
+        if shutil.which(tool):
+            return lambda path, tool=tool: subprocess.Popen(
+                [tool, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return None
 
 
 class Session:
     def __init__(self, ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
-                 open_file: Callable[[Path], None] = _open):
+                 open_file: Callable[[Path], None] | None = None, config_path: Path | None = None):
         self.ask = ask
         self.say = say
-        self.open_file = open_file
-        self.config = load_config()
+        self.open_file = open_file if open_file is not None else _opener()
+        self.config = load_config(config_path)
         self.adapters = default_adapters()
         self.store = Store(data_dir())
         self.project: str | None = None
@@ -82,7 +90,11 @@ class Session:
                 if self.command(line) is False:
                     return
                 continue
-            self.run_job(line)
+            try:
+                self.run_job(line)
+            except EOFError:  # input closed at a follow-up prompt: end the session cleanly
+                self.say("")
+                return
 
     def command(self, line: str) -> bool | None:
         cmd, _, rest = line.partition(" ")
@@ -139,7 +151,11 @@ class Session:
         def approve(plan: Plan) -> bool:
             from .cli import format_plan
             self.say("\n" + format_plan(plan, orch.router) + "\n")
-            return self.ask("Start with this plan? [y/N] ").strip().lower() in ("y", "yes", "e", "evet")
+            try:
+                answer = self.ask("Start with this plan? [y/N] ")
+            except EOFError:  # input closed: the plan is not approved (recorded as rejected, not failed)
+                return False
+            return answer.strip().lower() in ("y", "yes", "e", "evet")
 
         try:
             summary = orch.run(request, self.project, approve)
@@ -158,16 +174,17 @@ class Session:
             self.say(f"📝 {len(drafts)} new draft note(s): /memo, then /approve")
         if summary.report_path:
             self.say(f"Report: {summary.report_path}")
-            if self.ask("Open the report? [Y/n] ").strip().lower() not in ("n", "no", "h", "hayir", "hayır"):
+            if self.open_file is not None and self.ask("Open the report? [Y/n] ").strip().lower() not in (
+                    "n", "no", "h", "hayir", "hayır"):
                 self.open_file(summary.report_path)
 
 
-def main() -> int:
+def main(config_path: Path | None = None) -> int:
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        session = Session()
+        session = Session(config_path=config_path)
     except Exception as e:
         print(f"ai-team could not start: {e}")
         input("Press Enter to close.")

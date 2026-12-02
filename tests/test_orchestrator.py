@@ -147,7 +147,7 @@ def test_memo_tools_get_run_context_and_prompt(config, store, monkeypatch):
     code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
     env = code["memo_env"]
     assert env["AI_TEAM_RUN_ID"] == summary.run_id and env["AI_TEAM_TASK_ID"] == "code" and env["AI_TEAM_WORKER_ID"] == "a"
-    assert env["AI_TEAM_HOME"] == str(store.root)
+    assert env["AI_TEAM_HOME"] == str(store.root.resolve())
     assert "memo_write" in code["prompt"] and "## MEMO' heading" not in code["prompt"]
     analysis = next(c for c in _task_calls(y) if "YOUR TASK (analysis)" in c["prompt"])
     assert analysis["memo_env"] is None and "'## MEMO' heading" in analysis["prompt"]

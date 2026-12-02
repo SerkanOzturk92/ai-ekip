@@ -248,10 +248,16 @@ def health_check(timeout_s: int = 20) -> tuple[bool, str]:
 
 
 def server_command() -> list[str]:
-    """The command an MCP client uses to start this server."""
+    """The command an MCP client uses to start this server.
+
+    -P: the server starts in the agent's working directory, which may be an
+    untrusted project; without -P, `python -m` would put that directory first on
+    sys.path and a file such as json.py there would run as the user. A frozen
+    ai-team.exe does not search the working directory for imports.
+    """
     if getattr(sys, "frozen", False):  # the built ai-team.exe serves it itself
         return [sys.executable, "mcp", "serve"]
-    return [sys.executable, "-m", "ai_team.mcp_server"]
+    return [sys.executable, "-P", "-m", "ai_team.mcp_server"]
 
 
 def main() -> None:
